@@ -1,0 +1,4 @@
+services:
+  spark:
+    volumes:
+      - ./spark-scratch:/spark-tmp
