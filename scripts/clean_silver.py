@@ -6,6 +6,9 @@ import psycopg2
 from pyspark import StorageLevel
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from state import update_state
+
 
 YEAR = 2025
 BRONZE = os.getenv("MINIO_BUCKET_BRONZE", "bronze")
@@ -291,6 +294,12 @@ def process_month(month, zone_ids, run_id):
 
     if clean is not None:
         clean.unpersist()
+        
+    state = {"silver_status": log["status"], "last_run_id": run_id}
+    if log["status"] == "SUCCESS":
+        state.update(silver_rows=log["silver_rows"], dw_status="PENDING")  # Silver đổi -> kho phải nạp lại
+    update_state(conn, period, **state)
+    
     save_silver_log(log, run_id, started, datetime.now())
     print(f"  {log['status']} ({(datetime.now() - started).seconds} giây)")
     return log
@@ -327,3 +336,6 @@ if __name__ == "__main__":
 
     conn.close()
     spark.stop()
+
+    if any(l['status'] == "FAILED" for l in logs):
+        sys.exit(1)

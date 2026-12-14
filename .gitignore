@@ -13,3 +13,8 @@ data/raw/*.part
 .DS_Store
 Thumbs.db
 .vscode/
+
+logs/
+minio-data/
+# Dữ liệu thử nghiệm DuckDB (khoảng 1,2 GB, sinh lại được)
+data/duckdb_test/

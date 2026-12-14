@@ -10,6 +10,9 @@ import pyarrow.parquet as pq
 from botocore.exceptions import ClientError
 from dotenv import load_dotenv
 
+# Tuần 7
+from state import update_state
+
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data" / "raw"
 load_dotenv(ROOT / ".env")
@@ -18,8 +21,15 @@ BUCKET = os.getenv("MINIO_BUCKET_BRONZE", "bronze")
 EXPECTED_COLUMNS = ["hvfhs_license_num", "dispatching_base_num", "originating_base_num", "request_datetime", "on_scene_datetime", "pickup_datetime", "dropoff_datetime", "PULocationID", "DOLocationID", "trip_miles", "trip_time", "base_passenger_fare", "tolls", "bcf", "sales_tax", "congestion_surcharge", "airport_fee", "tips", "driver_pay", "shared_request_flag", "shared_match_flag", "access_a_ride_flag", "wav_request_flag", "wav_match_flag", "cbd_congestion_fee"]
 
 # Ket noi MinIO
-s3 = boto3.client("s3", endpoint_url=os.getenv("MINIO_ENDPOINT", "http://localhost:9000"), aws_access_key_id=os.getenv("MINIO_ROOT_USER"), aws_secret_access_key=os.getenv("MINIO_ROOT_PASSWORD"))
-
+endpoint = os.getenv("MINIO_ENDPOINT", "http://localhost:9000")
+if not endpoint.startswith("http"):
+    endpoint = "http://" + endpoint
+s3 = boto3.client(
+    "s3",
+    endpoint_url=endpoint,
+    aws_access_key_id=os.getenv("MINIO_ROOT_USER"),
+    aws_secret_access_key=os.getenv("MINIO_ROOT_PASSWORD")
+)
 # Ket noi PostgreSQL
 conn = psycopg2.connect(host=os.getenv("POSTGRES_HOST", "localhost"), port=os.getenv("POSTGRES_PORT", "5433"), dbname=os.getenv("POSTGRES_DB"), user=os.getenv("POSTGRES_USER"), password=os.getenv("POSTGRES_PASSWORD"))
 
@@ -99,7 +109,8 @@ def ingest(period, path=None):
     if not ok:
         print(f"  FAILED: {message}")
         write_log(period, path.name, None, None, None, None, "FAILED", message, started_at)
-        return
+        update_state(conn, period, bronze_status="FAILED", last_run_id=RUN_ID)
+        return "FAILED"
 
     size = path.stat().st_size
     rows = pq.ParquetFile(path).metadata.num_rows
@@ -111,7 +122,9 @@ def ingest(period, path=None):
         message = "File đã có trên Bronze, không nạp lại"
         print(f"  SKIPPED: {message}")
         write_log(period, path.name, key, size, sha, rows, "SKIPPED", message, started_at)
-        return
+        update_state(conn, period, source_sha256=sha, bronze_rows=rows,
+                     bronze_status="SUCCESS", last_run_id=RUN_ID)
+        return "SKIPPED"
 
     # file da co tren Bronze nhung ma bam khac -> TLC cong bo lai -> nap lai
     message = None
@@ -121,7 +134,9 @@ def ingest(period, path=None):
     s3.upload_file(str(path), BUCKET, key, ExtraArgs={"Metadata": {"sha256": sha, "row_count": str(rows)}})
     print(f"  SUCCESS: đã tải lên {BUCKET}/{key}")
     write_log(period, path.name, key, size, sha, rows, "SUCCESS", message, started_at)
-
+    update_state(conn, period, source_sha256=sha, bronze_rows=rows, bronze_status="SUCCESS",
+                 silver_status="PENDING", dw_status="PENDING", last_run_id=RUN_ID)
+    return "SUCCESS"
 
 def upload_reference(file_name):
     path = DATA_DIR / file_name
@@ -142,13 +157,19 @@ create_bucket()
 upload_reference("taxi_zone_lookup.csv")
 upload_reference("taxi_zones.zip")
 
+statuses = []
 if len(sys.argv) == 3:
-    ingest(sys.argv[1], Path(sys.argv[2]))
+    statuses.append(ingest(sys.argv[1], Path(sys.argv[2])))
 elif len(sys.argv) == 2:
-    ingest(sys.argv[1])
+    statuses.append(ingest(sys.argv[1]))
 else:
     for m in range(1, 13):
-        ingest(f"2025-{m:02d}")
+        statuses.append(ingest(f"2025-{m:02d}"))
 
 conn.close()
 print(f"\nHoàn thành! Thời gian chạy: {(datetime.now() - start).total_seconds():.1f} giây")
+
+# Báo cho Airflow biết là có lỗi
+if "FAILED" in statuses:
+    sys.exit(1)
+

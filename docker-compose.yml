@@ -10,7 +10,7 @@ services:
       - "127.0.0.1:9000:9000"
       - "127.0.0.1:9001:9001"
     volumes:
-      - minio_data:/data
+      - ./minio-data:/data
     restart: unless-stopped
 
   postgres:
@@ -49,14 +49,59 @@ services:
       - "127.0.0.1:4040:4040"
     volumes:
       - ./scripts:/opt/app/scripts
-      # Thu muc tam cua Spark nam trong o cua Docker (bind sang o Windows rat cham)
+      - ./data:/opt/app/data
+      # Thu muc tam cua Spark nam trong o cua Docker
       - spark_tmp:/spark-tmp
     working_dir: /opt/app
     command: tail -f /dev/null
     restart: unless-stopped
 
+  # Database riêng để Airflow lưu trạng thái (DAG nào chạy, task nào lỗi, ...
+  airflow-db:
+    image: postgres:17
+    container_name: nyc-airflow-db
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow -d airflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # Airflow: scheduler (người chạy lệnh) + webserver (giao diện web)
+  airflow:
+    image: apache/airflow:2.10.5-python3.11
+    container_name: nyc-airflow
+    user: "50000:0"
+    depends_on:
+      airflow-db:
+        condition: service_healthy
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-db:5432/airflow
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__SCHEDULER__DAG_DIR_LIST_INTERVAL: 30
+      AIRFLOW__WEBSERVER__SECRET_KEY: nyc_taxi_secret_123
+    ports:
+      - "127.0.0.1:8081:8080"
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./logs/airflow:/opt/airflow/logs
+      - /var/run/docker.sock:/var/run/docker.sock
+    command: >
+      bash -c "airflow db migrate &&
+      (airflow users create --username admin --password admin --firstname Admin --lastname User --role Admin --email admin@example.com || true) &&
+      (airflow scheduler &) &&
+      exec airflow webserver"
+    restart: unless-stopped
 
 volumes:
   minio_data:
   postgres_data:
   spark_tmp:
+  airflow_db_data:

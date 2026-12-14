@@ -7,6 +7,9 @@ import psycopg2
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from state import update_state
+
 YEAR = 2025
 SILVER = os.getenv("SILVER_PATH", "s3a://silver/fhvhv")
 TMP_DIR = os.getenv("DW_TMP_DIR", "/spark-tmp/dw")
@@ -151,6 +154,10 @@ def process_month(month, run_id):
 
     shutil.rmtree(out_dir, ignore_errors=True)
     save_log(run_id, period, silver_rows, fact_rows, is_matched, status, message, started)
+    state = {"dw_status":status, "last_run_id": run_id}
+    if status == "SUCCESS":
+        state['fact_rows'] = fact_rows
+    update_state(conn, period, **state)
     print(f"  {status} ({(datetime.now() - started).seconds} giây)")
     return status
 
@@ -163,8 +170,11 @@ if __name__ == "__main__":
 
     run_id = datetime.now().strftime("%Y%m%d%H%M%S")
     print(f"Lượt nạp kho {run_id} | {len(months)} tháng")
+    status = []
     for m in months:
-        process_month(m, run_id)
+        status.append(process_month(m, run_id))
 
     conn.close()
     spark.stop()
+    if "FAILED" in status:
+        sys.exit(1)

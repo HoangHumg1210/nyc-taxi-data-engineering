@@ -65,3 +65,16 @@ where pickup_date_key between 20250101 and 20250131;
 
 -- Xem dung lượng
 select pg_size_pretty(pg_total_relation_size('dw.fact_trip_2025_01')) as dung_luong_thang_1;
+
+
+select period, stage, check_name, actual_value, threshold, passed, checked_at
+from meta.dq_check_log
+order by checked_at desc
+limit 30;
+
+
+--Kết quả các lần kiểm tra trong bảng meta.dq_check_log
+SELECT period, stage, check_name, actual_value, threshold, passed, checked_at
+FROM meta.dq_check_log
+ORDER BY checked_at DESC
+LIMIT 20;
