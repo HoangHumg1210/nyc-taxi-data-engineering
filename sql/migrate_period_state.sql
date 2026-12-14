@@ -1,5 +1,7 @@
--- Active: 1794462697409@@127.0.0.1@5433@nyc_taxi
--- Quản lý trạng thái dữ liệu theo tháng và kế thừa kết quả đã xử lý từ tuần 2-6
+-- CHỈ DÙNG 1 LẦN cho database cũ (đã nạp dữ liệu từ tuần 2-6, trước khi có meta.period_state).
+-- Tạo bảng period_state rồi điền trạng thái từng kỳ từ 3 bảng log, để check_changes.py
+-- biết các kỳ đó đã xử lý xong và không chạy lại.
+-- Database mới dựng từ sql/init/ thì không cần file này.
 CREATE TABLE IF NOT EXISTS meta.period_state (
     period VARCHAR(7) PRIMARY KEY,
     source_sha256 VARCHAR(64), -- mã hash của file nguồn 
@@ -93,9 +95,3 @@ LEFT JOIN dw USING (period)
 
 -- Bước 6: Nếu đã tồn tại thì bỏ qua
 ON CONFLICT (period) DO NOTHING;
-
-
-UPDATE meta.period_state SET source_sha256 = 'hash_cu_gia_lap' WHERE period = '2025-05';
-
-SELECT count(*) FROM dw.fact_trip_2025_05;          
-SELECT * FROM meta.period_state WHERE period = '2025-05';

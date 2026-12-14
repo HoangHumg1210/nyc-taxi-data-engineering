@@ -1,6 +1,5 @@
 import os
 import sys
-import hashlib
 from datetime import datetime
 from pathlib import Path
 
@@ -10,8 +9,8 @@ import pyarrow.parquet as pq
 from botocore.exceptions import ClientError
 from dotenv import load_dotenv
 
-# Tuần 7
-from state import update_state
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from state import update_state, get_sha256, parse_period, periods_from_args
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data" / "raw"
@@ -53,7 +52,7 @@ def check_file(path, period):
         return False, "File không có bản ghi"
 
     # chi doc cot pickup_datetime de kiem tra thang
-    year, month = period.split("-")
+    year, month = parse_period(period)
     pickup = pq.read_table(path, columns=["pickup_datetime"]).to_pandas()
     pickup_time = pickup["pickup_datetime"]
     wrong_month = ((pickup_time.dt.year != int(year)) | (pickup_time.dt.month != int(month))).sum()
@@ -61,14 +60,6 @@ def check_file(path, period):
         print(f"  Cảnh báo: {wrong_month} bản ghi có thời gian đón ngoài tháng {period}")
 
     return True, "Hợp lệ"
-
-
-def get_sha256(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def create_bucket():
@@ -97,7 +88,7 @@ def write_log(period, file_name, key, size, sha, rows, status, message, started_
 
 def ingest(period, path=None):
     started_at = datetime.now()
-    year, month = period.split("-")
+    year, month = parse_period(period)
     file_name = f"fhvhv_tripdata_{period}.parquet"
     if path is None:
         path = DATA_DIR / file_name
@@ -157,14 +148,16 @@ create_bucket()
 upload_reference("taxi_zone_lookup.csv")
 upload_reference("taxi_zones.zip")
 
+# Cách gọi:
+#   ingest_bronze.py 2026-01                 -> nạp 1 kỳ
+#   ingest_bronze.py 2026-01 duong/dan.parquet -> nạp 1 kỳ từ file khác (dùng để thử file lỗi)
+#   ingest_bronze.py                         -> nạp mọi kỳ đang có file trong data/raw
 statuses = []
-if len(sys.argv) == 3:
+if len(sys.argv) == 3 and sys.argv[2].endswith(".parquet"):
     statuses.append(ingest(sys.argv[1], Path(sys.argv[2])))
-elif len(sys.argv) == 2:
-    statuses.append(ingest(sys.argv[1]))
 else:
-    for m in range(1, 13):
-        statuses.append(ingest(f"2025-{m:02d}"))
+    for p in periods_from_args(sys.argv[1:]):
+        statuses.append(ingest(p))
 
 conn.close()
 print(f"\nHoàn thành! Thời gian chạy: {(datetime.now() - start).total_seconds():.1f} giây")

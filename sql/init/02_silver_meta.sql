@@ -48,7 +48,7 @@ INSERT INTO meta.dq_rule VALUES
 ('R06', 'Tiền âm', 'Validity', 'REJECT', 'base_passenger_fare < 0 hoặc driver_pay < 0', 'Có thể là giao dịch điều chỉnh, làm sai lệch doanh thu'),
 ('F01', 'Ảnh hưởng đổi giờ', 'Consistency', 'FLAG', 'Giờ trả < giờ đón hoặc đón trong giờ không tồn tại khi bắt đầu giờ mùa hè', 'Do lưu giờ địa phương không kèm múi giờ; thời lượng lấy từ trip_time'),
 ('F02', 'Đặt xe sau khi đón', 'Consistency', 'FLAG', 'request_datetime > pickup_datetime', 'Có thể là giờ hẹn của chuyến đặt trước; không dùng khi tính thời gian chờ'),
-('F03', 'trip_time không khớp', 'Consistency', 'FLAG', 'trip_time lệch quá 10 phút so với giờ trả - giờ đón (trừ ngày đổi giờ)', 'Chưa rõ nguyên nhân'),
+('F03', 'trip_time không khớp', 'Consistency', 'FLAG', 'trip_time lệch quá 2 phút (120 giây) so với giờ trả - giờ đón (trừ ngày đổi giờ)', 'Chưa rõ nguyên nhân'),
 ('F04', 'Quãng đường = 0', 'Accuracy', 'FLAG', 'trip_miles = 0', 'Phần lớn vẫn có thời gian và giá cước; không dùng khi tính chỉ số theo quãng đường'),
 ('F05', 'Tốc độ bất thường', 'Accuracy', 'FLAG', 'Tốc độ > 80 dặm/giờ hoặc < 1 dặm/giờ khi đi trên 1 dặm', 'Quãng đường hoặc thời gian bị ghi sai'),
 ('F06', 'Giá cước = 0', 'Completeness', 'FLAG', 'base_passenger_fare = 0', 'Tài xế vẫn được trả tiền, thiếu thông tin cước; không dùng khi tính doanh thu'),

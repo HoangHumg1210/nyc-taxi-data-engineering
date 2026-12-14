@@ -1,4 +1,4 @@
-create schema if not exists dw;
+-- schema dw và meta đã tạo ở 01_meta.sql
 
 -- ===== Bang dim =====
 create table if not exists dw.dim_date (
@@ -84,18 +84,9 @@ create table if not exists dw.fact_trip (
     driver_pay numeric(8,2)
 ) partition by range (pickup_date_key);
 
-create table if not exists dw.fact_trip_2025_01 partition of dw.fact_trip for values from (20250101) to (20250201);
-create table if not exists dw.fact_trip_2025_02 partition of dw.fact_trip for values from (20250201) to (20250301);
-create table if not exists dw.fact_trip_2025_03 partition of dw.fact_trip for values from (20250301) to (20250401);
-create table if not exists dw.fact_trip_2025_04 partition of dw.fact_trip for values from (20250401) to (20250501);
-create table if not exists dw.fact_trip_2025_05 partition of dw.fact_trip for values from (20250501) to (20250601);
-create table if not exists dw.fact_trip_2025_06 partition of dw.fact_trip for values from (20250601) to (20250701);
-create table if not exists dw.fact_trip_2025_07 partition of dw.fact_trip for values from (20250701) to (20250801);
-create table if not exists dw.fact_trip_2025_08 partition of dw.fact_trip for values from (20250801) to (20250901);
-create table if not exists dw.fact_trip_2025_09 partition of dw.fact_trip for values from (20250901) to (20251001);
-create table if not exists dw.fact_trip_2025_10 partition of dw.fact_trip for values from (20251001) to (20251101);
-create table if not exists dw.fact_trip_2025_11 partition of dw.fact_trip for values from (20251101) to (20251201);
-create table if not exists dw.fact_trip_2025_12 partition of dw.fact_trip for values from (20251201) to (20260101);
+-- Partition từng tháng KHÔNG tạo sẵn ở đây: load_dw.py tự tạo khi gặp tháng mới
+-- (CREATE TABLE IF NOT EXISTS dw.fact_trip_YYYY_MM PARTITION OF dw.fact_trip ...),
+-- nhờ vậy kho nhận được dữ liệu của bất kỳ tháng nào mà không phải sửa SQL.
 
 -- ===== Log nap kho, dung de doi soat Silver = fact =====
 

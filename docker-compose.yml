@@ -26,6 +26,8 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./sql/init:/docker-entrypoint-initdb.d:ro
+      # bảng tra cứu khu vực để 04_dims.sql nạp vào dw.dim_zone khi khởi tạo
+      - ./data/raw/taxi_zone_lookup.csv:/seed/taxi_zone_lookup.csv:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 10s
@@ -86,7 +88,7 @@ services:
       AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-db:5432/airflow
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       AIRFLOW__SCHEDULER__DAG_DIR_LIST_INTERVAL: 30
-      AIRFLOW__WEBSERVER__SECRET_KEY: nyc_taxi_secret_123
+      AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_SECRET_KEY:-nyc_taxi_secret_123}
     ports:
       - "127.0.0.1:8081:8080"
     volumes:
@@ -95,7 +97,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
     command: >
       bash -c "airflow db migrate &&
-      (airflow users create --username admin --password admin --firstname Admin --lastname User --role Admin --email admin@example.com || true) &&
+      (airflow users create --username ${AIRFLOW_ADMIN_USER:-admin} --password ${AIRFLOW_ADMIN_PASSWORD:-admin}--firstname Admin --lastname User --role Admin --email admin@example.com || true) &&
       (airflow scheduler &) &&
       exec airflow webserver"
     restart: unless-stopped

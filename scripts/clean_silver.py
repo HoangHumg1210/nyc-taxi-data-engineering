@@ -7,10 +7,9 @@ from pyspark import StorageLevel
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from state import update_state
+from state import update_state, parse_period, periods_from_args
 
 
-YEAR = 2025
 BRONZE = os.getenv("MINIO_BUCKET_BRONZE", "bronze")
 SILVER = "silver"
 ZONE_PATH = f"s3a://{BRONZE}/reference/taxi_zone_lookup.csv"
@@ -114,7 +113,7 @@ def standardize(df):
     return df.select([F.col(old).cast(kieu).alias(new) for old, new, kieu in COLUMNS])
 
 
-def check_rules(df, month, zone_ids):
+def check_rules(df, year, month, zone_ids):
     # Quy tac loai bo (cach ly): vi pham quy tac nao truoc thi ghi ma quy tac do
     bad_flag = F.lit(False)
     for c in FLAG_COLS:
@@ -125,7 +124,7 @@ def check_rules(df, month, zone_ids):
                | F.col("pu_location_id").isNull() | F.col("do_location_id").isNull(), "R02")
         .when(~F.col("hvfhs_license_num").isin(list(COMPANIES)) | ~F.col("pu_location_id").isin(zone_ids)
               | ~F.col("do_location_id").isin(zone_ids) | bad_flag, "R03")
-        .when((F.year("pickup_datetime") != YEAR) | (F.month("pickup_datetime") != month), "R04")
+        .when((F.year("pickup_datetime") != year) | (F.month("pickup_datetime") != month), "R04")
         .when(F.coalesce(F.col("trip_time") <= 0, F.lit(True)), "R05")
         .when((F.col("base_passenger_fare") < 0) | (F.col("driver_pay") < 0), "R06")
     )
@@ -208,34 +207,43 @@ def save_silver_log(log, run_id, started, finished):
     cur.close()
 
 
-def process_month(month, zone_ids, run_id):
-    mm = f"{month:02d}"
-    period = f"{YEAR}-{mm}"
+def delete_path(path):
+    """Xoá 1 thư mục trên MinIO (qua Hadoop FS). Dùng khi chạy lại 1 kỳ."""
+    jvm = spark._jvm
+    hpath = jvm.org.apache.hadoop.fs.Path(path)
+    fs = hpath.getFileSystem(spark._jsc.hadoopConfiguration())
+    if fs.exists(hpath):
+        fs.delete(hpath, True)
+
+
+def process_month(period, zone_ids, run_id):
+    year, mm = parse_period(period)
+    month = int(mm)
     started = datetime.now()
     print(f"\n=== Kỳ {period} ===")
 
     log = {"period": period, "bronze_rows": None, "duplicate_rows": None, "rejected_rows": None,
            "silver_rows": None, "is_matched": None, "status": "FAILED", "message": None}
-    silver_path = f"s3a://{SILVER}/fhvhv/year={YEAR}/month={mm}/"
-    bad_path = f"s3a://{SILVER}/quarantine/year={YEAR}/month={mm}/"
+    silver_path = f"s3a://{SILVER}/fhvhv/year={year}/month={mm}/"
+    bad_path = f"s3a://{SILVER}/quarantine/year={year}/month={mm}/"
     clean = None
     try:
         # 1. Doc Bronze
-        raw = spark.read.parquet(f"s3a://{BRONZE}/fhvhv/year={YEAR}/month={mm}/")
+        raw = spark.read.parquet(f"s3a://{BRONZE}/fhvhv/year={year}/month={mm}/")
         bronze_rows = raw.count()
 
         # 2. Chuan hoa, bo dong trung (luu tam de 2 lan ghi ben duoi khong phai bo trung lai)
         clean = standardize(raw).dropDuplicates().persist(StorageLevel.MEMORY_AND_DISK)
 
         # 3. Kiem tra quy tac, them cot
-        df = check_rules(clean, month, zone_ids)
+        df = check_rules(clean, year, month, zone_ids)
         df = (
             df.withColumn("pickup_date", F.to_date("pickup_datetime"))
             .withColumn("pickup_hour", F.hour("pickup_datetime"))
             .withColumn("source_file", F.lit(f"fhvhv_tripdata_{period}.parquet"))
             .withColumn("run_id", F.lit(run_id))
             .withColumn("processed_at", F.current_timestamp())
-            .withColumn("year", F.lit(str(YEAR)))
+            .withColumn("year", F.lit(str(year)))
             .withColumn("month", F.lit(mm))
         )
 
@@ -250,6 +258,9 @@ def process_month(month, zone_ids, run_id):
         flag_sum = next((r for r in stats if r["reject_reason"] is None), {rid: 0 for rid in FLAG_RULES})
 
         # 5. Ghi Silver va quarantine (moi thang khoang 20 trieu dong nen gop thanh 4 file, coalesce khong shuffle)
+        # Xoá quarantine cũ của kỳ này trước: nếu lần chạy lại không còn dòng nào bị loại,
+        # ghi đè động sẽ không ghi gì và dữ liệu cách ly cũ vẫn nằm lại -> đếm sai.
+        delete_path(bad_path)
         df.filter(F.col("reject_reason").isNull()).drop("reject_reason") \
             .coalesce(4).write.mode("overwrite").partitionBy("year", "month") \
             .parquet(f"s3a://{SILVER}/fhvhv/")
@@ -306,20 +317,17 @@ def process_month(month, zone_ids, run_id):
 
 
 if __name__ == "__main__":
-    # Vi du: clean_silver.py 2025-01 2025-02 (khong truyen thi chay ca 12 thang)
-    if len(sys.argv) > 1:
-        months = [int(p.split("-")[1]) for p in sys.argv[1:]]
-    else:
-        months = list(range(1, 13))
+    # Vi du: clean_silver.py 2025-01 2026-02 (khong truyen thi chay moi ky co file trong data/raw)
+    periods = periods_from_args(sys.argv[1:])
 
     run_id = datetime.now().strftime("%Y%m%d%H%M%S")
     zone_ids = read_zone_ids()
-    print(f"Lượt chạy {run_id} | {len(months)} tháng | {len(zone_ids)} mã khu vực")
+    print(f"Lượt chạy {run_id} | {len(periods)} tháng | {len(zone_ids)} mã khu vực")
     start_all = datetime.now()
 
     logs = []
-    for m in months:
-        log = process_month(m, zone_ids, run_id)
+    for p in periods:
+        log = process_month(p, zone_ids, run_id)
         logs.append(log)
         # Spark het bo nho thi dung luon, cac thang sau cung se loi
         if "OutOfMemoryError" in (log["message"] or ""):

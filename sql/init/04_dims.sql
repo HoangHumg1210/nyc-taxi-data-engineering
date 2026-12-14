@@ -1,36 +1,6 @@
--- ===== dim_date: 365 ngay nam 2025 =====
--- ngay le: lich nghi le lien bang 2025 cua OPM (11 ngay theo 5 U.S.C. 6103)
--- Inauguration Day 20/01 trung ngay voi Birthday of Martin Luther King, Jr. nen chi ghi 1 ten
-
-insert into dw.dim_date
-select
-    to_char(d, 'YYYYMMDD')::int as date_key,
-    d::date as full_date,
-    extract(isodow from d)::smallint as day_of_week,
-    trim(to_char(d, 'Day')) as day_name,
-    extract(isodow from d) in (6, 7) as is_weekend,
-    h.holiday_name is not null as is_holiday,
-    h.holiday_name,
-    extract(week from d)::smallint as week_of_year,
-    extract(month from d)::smallint as month,
-    trim(to_char(d, 'Month')) as month_name,
-    extract(quarter from d)::smallint as quarter,
-    extract(year from d)::smallint as year
-from generate_series('2025-01-01'::date, '2025-12-31'::date, interval '1 day') as d
-left join (values
-    ('2025-01-01'::date, 'New Year''s Day'),
-    ('2025-01-20'::date, 'Birthday of Martin Luther King, Jr.'),
-    ('2025-02-17'::date, 'Washington''s Birthday'),
-    ('2025-05-26'::date, 'Memorial Day'),
-    ('2025-06-19'::date, 'Juneteenth National Independence Day'),
-    ('2025-07-04'::date, 'Independence Day'),
-    ('2025-09-01'::date, 'Labor Day'),
-    ('2025-10-13'::date, 'Columbus Day'),
-    ('2025-11-11'::date, 'Veterans Day'),
-    ('2025-11-27'::date, 'Thanksgiving Day'),
-    ('2025-12-25'::date, 'Christmas Day')
-) as h(holiday_date, holiday_name) on h.holiday_date = d::date
-on conflict (date_key) do nothing;
+-- ===== dim_date =====
+-- Không sinh sẵn ở đây: load_dw.py tự thêm các ngày của tháng đang nạp (kèm ngày nghỉ lễ
+-- liên bang tính theo luật 5 U.S.C. 6103), nên năm nào cũng dùng được.
 
 -- ===== dim_company: ma hang theo data dictionary HVFHV cua TLC =====
 -- khoa = so cuoi cua ma (HV0003 -> 3) cho de nho
@@ -78,8 +48,30 @@ select
 from generate_series(0, 2047) as n
 on conflict (dq_flag_key) do nothing;
 
+-- ===== dim_zone: 265 khu vực từ taxi_zone_lookup.csv của TLC =====
+-- File được mount vào container ở /seed (xem docker-compose.yml)
+create temp table stg_zone (
+    location_id int,
+    borough varchar(50),
+    zone varchar(100),
+    service_zone varchar(50)
+);
+copy stg_zone from '/seed/taxi_zone_lookup.csv' with (format csv, header true);
+
+insert into dw.dim_zone
+select
+    location_id,
+    zone,
+    borough,
+    service_zone,
+    location_id in (1, 132, 138),   -- Newark, JFK, LaGuardia
+    location_id in (264, 265)       -- Unknown, Outside of NYC
+from stg_zone
+on conflict (zone_key) do nothing;
+
 -- ===== kiem tra =====
 select 'dim_date' as bang, count(*) as so_dong from dw.dim_date
+union all select 'dim_zone', count(*) from dw.dim_zone
 union all select 'dim_company', count(*) from dw.dim_company
 union all select 'dim_trip_type', count(*) from dw.dim_trip_type
 union all select 'dim_dq_flag', count(*) from dw.dim_dq_flag;

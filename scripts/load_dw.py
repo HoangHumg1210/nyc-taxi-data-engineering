@@ -1,16 +1,16 @@
+import calendar
 import os
 import shutil
 import sys
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 import psycopg2
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from state import update_state
+from state import update_state, parse_period, periods_from_args
 
-YEAR = 2025
 SILVER = os.getenv("SILVER_PATH", "s3a://silver/fhvhv")
 TMP_DIR = os.getenv("DW_TMP_DIR", "/spark-tmp/dw")
 
@@ -66,6 +66,59 @@ def silver_ok(period):
     cur.close()
     return row is not None and row[0] == "SUCCESS"
 
+def holidays(year):
+    """Ngày nghỉ lễ liên bang Mỹ (5 U.S.C. 6103) của 1 năm, theo ngày nghỉ thực tế của OPM:
+    lễ rơi vào thứ Bảy thì nghỉ bù thứ Sáu, rơi vào Chủ nhật thì nghỉ bù thứ Hai."""
+    def nth_weekday(month, weekday, n):      # weekday: 0 = thứ Hai; n = -1 là lần cuối trong tháng
+        days = [d for d in range(1, calendar.monthrange(year, month)[1] + 1)
+                if date(year, month, d).weekday() == weekday]
+        return date(year, month, days[n])
+
+    def observed(d):
+        if d.weekday() == 5:
+            return d - timedelta(days=1)
+        if d.weekday() == 6:
+            return d + timedelta(days=1)
+        return d
+
+    return {
+        observed(date(year, 1, 1)): "New Year's Day",
+        nth_weekday(1, 0, 2): "Birthday of Martin Luther King, Jr.",
+        nth_weekday(2, 0, 2): "Washington's Birthday",
+        nth_weekday(5, 0, -1): "Memorial Day",
+        observed(date(year, 6, 19)): "Juneteenth National Independence Day",
+        observed(date(year, 7, 4)): "Independence Day",
+        nth_weekday(9, 0, 0): "Labor Day",
+        nth_weekday(10, 0, 1): "Columbus Day",
+        observed(date(year, 11, 11)): "Veterans Day",
+        nth_weekday(11, 3, 3): "Thanksgiving Day",
+        observed(date(year, 12, 25)): "Christmas Day",
+    }
+
+
+def prepare_month(cur, year, mm):
+    """Chuẩn bị kho cho 1 tháng mới: tạo partition fact và thêm các ngày vào dim_date.
+    Chạy lại nhiều lần không sao (IF NOT EXISTS / ON CONFLICT DO NOTHING)."""
+    month = int(mm)
+    first = date(year, month, 1)
+    nxt = date(year + (month == 12), month % 12 + 1, 1)
+    cur.execute(
+        f"CREATE TABLE IF NOT EXISTS dw.fact_trip_{year}_{mm} PARTITION OF dw.fact_trip "
+        f"FOR VALUES FROM ({first:%Y%m%d}) TO ({nxt:%Y%m%d})")
+
+    hol = holidays(year)
+    rows = []
+    d = first
+    while d < nxt:
+        name = hol.get(d)
+        rows.append((int(f"{d:%Y%m%d}"), d, d.isoweekday(), d.strftime("%A"), d.isoweekday() >= 6,
+                     name is not None, name, d.isocalendar()[1], d.month, d.strftime("%B"),
+                     (d.month - 1) // 3 + 1, d.year))
+        d += timedelta(days=1)
+    cur.executemany("INSERT INTO dw.dim_date VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+                    "ON CONFLICT (date_key) DO NOTHING", rows)
+
+
 def to_fact(df):
     trip_type_key = sum(F.when(F.col(c) == "Y", 1 << i).otherwise(0) for i, c in enumerate(TRIP_FLAGS))
     dq_flag_key = sum(F.when(F.col(c), 1 << i).otherwise(0) for i, c in enumerate(DQ_FLAGS))
@@ -96,11 +149,10 @@ def save_log(run_id, period, silver_rows, fact_rows, is_matched, status, message
     conn.commit()
     cur.close()
 
-def process_month(month, run_id):
-    mm = f"{month:02d}"
-    period = f"{YEAR}-{mm}"
-    partition = f"dw.fact_trip_{YEAR}_{mm}"
-    out_dir = f"{TMP_DIR}/{YEAR}_{mm}"
+def process_month(period, run_id):
+    year, mm = parse_period(period)
+    partition = f"dw.fact_trip_{year}_{mm}"
+    out_dir = f"{TMP_DIR}/{year}_{mm}"
     started = datetime.now()
     print(f"\n=== Kỳ {period} ===")
 
@@ -111,7 +163,7 @@ def process_month(month, run_id):
             raise Exception("Silver của tháng này chưa chạy thành công")
 
         # 1. Đọc Silver, đổi sang dạng fact
-        silver = spark.read.parquet(f"{SILVER}/year={YEAR}/month={mm}/")
+        silver = spark.read.parquet(f"{SILVER}/year={year}/month={mm}/")
         silver_rows = silver.count()
         print(f"  Đọc Silver: {silver_rows:,} dòng", flush=True)
         fact = to_fact(silver)
@@ -123,6 +175,7 @@ def process_month(month, run_id):
 
         # 3. Lam trong partition tháng này roi COPY vao, ca 2 trong 1 giao dich:
         cur = conn.cursor()
+        prepare_month(cur, year, mm)       # tháng mới: tạo partition + dim_date
         cur.execute(f"TRUNCATE {partition}")
         copy_sql = f"COPY {partition} ({', '.join(FACT_COLS)}) FROM STDIN WITH (FORMAT csv)"
         for name in sorted(os.listdir(out_dir)):
@@ -163,16 +216,14 @@ def process_month(month, run_id):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1:
-        months = [int(p.split("-")[1]) for p in sys.argv[1:]]
-    else:
-        months = list(range(1, 13))
+    # Vi du: load_dw.py 2026-01 (khong truyen thi nap moi ky co file trong data/raw)
+    periods = periods_from_args(sys.argv[1:])
 
     run_id = datetime.now().strftime("%Y%m%d%H%M%S")
-    print(f"Lượt nạp kho {run_id} | {len(months)} tháng")
+    print(f"Lượt nạp kho {run_id} | {len(periods)} tháng")
     status = []
-    for m in months:
-        status.append(process_month(m, run_id))
+    for p in periods:
+        status.append(process_month(p, run_id))
 
     conn.close()
     spark.stop()
