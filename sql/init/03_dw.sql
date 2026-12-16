@@ -88,6 +88,28 @@ create table if not exists dw.fact_trip (
 -- (CREATE TABLE IF NOT EXISTS dw.fact_trip_YYYY_MM PARTITION OF dw.fact_trip ...),
 -- nhờ vậy kho nhận được dữ liệu của bất kỳ tháng nào mà không phải sửa SQL.
 
+-- ===== Mart: tổng hợp theo ngày x hãng x khu vực đón, phục vụ dashboard =====
+-- build_mart.py làm mới từng tháng sau khi nạp kho
+create table if not exists dw.agg_trip_daily (
+    pickup_date_key int not null references dw.dim_date (date_key),
+    company_key smallint not null references dw.dim_company (company_key),
+    pu_zone_key smallint not null references dw.dim_zone (zone_key),
+    trips bigint not null,
+    flagged_trips bigint not null,           -- chuyến có ít nhất 1 cờ F01-F11
+    trip_miles numeric(14,2),
+    trip_time_sec bigint,
+    base_passenger_fare numeric(14,2),
+    total_passenger_amount numeric(14,2),    -- tổng khách trả (cước + phí + thuế + tip)
+    driver_pay numeric(14,2),
+    tips numeric(14,2),
+    wait_time_sec_sum bigint,                -- để tính thời gian chờ trung bình = sum / count
+    wait_time_count bigint,
+    cbd_trips bigint,                        -- chuyến có phí vào vùng CBD
+    cbd_congestion_fee numeric(14,2),
+    congestion_surcharge numeric(14,2),
+    primary key (pickup_date_key, company_key, pu_zone_key)
+);
+
 -- ===== Log nap kho, dung de doi soat Silver = fact =====
 
 create table if not exists meta.dw_log (

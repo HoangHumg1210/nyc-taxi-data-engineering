@@ -51,11 +51,26 @@ services:
       - "127.0.0.1:4040:4040"
     volumes:
       - ./scripts:/opt/app/scripts
+      - ./tests:/opt/app/tests
       - ./data:/opt/app/data
       # Thu muc tam cua Spark nam trong o cua Docker
       - spark_tmp:/spark-tmp
     working_dir: /opt/app
     command: tail -f /dev/null
+    restart: unless-stopped
+
+  # Dashboard khai thác kho dữ liệu: http://localhost:8501
+  dashboard:
+    build: ./dashboard
+    container_name: nyc-dashboard
+    depends_on:
+      - postgres
+    env_file: .env
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+    ports:
+      - "127.0.0.1:8501:8501"
     restart: unless-stopped
 
   # Database riêng để Airflow lưu trạng thái (DAG nào chạy, task nào lỗi, ...

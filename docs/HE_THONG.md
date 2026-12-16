@@ -1,6 +1,6 @@
 # Giải thích toàn bộ hệ thống
 
-Tài liệu này đi theo đường đi của dữ liệu: một file Parquet trên TLC đi qua những bước nào, mỗi bước kiểm tra gì, ghi gì vào đâu, và vì sao hệ thống biết tháng nào cần xử lý. Đọc xong mục 1–6 là đủ để trình bày đồ án. Mục 8 gom các câu hội đồng hay hỏi.
+Tài liệu này đi theo đường đi của dữ liệu: một file Parquet trên TLC đi qua những bước nào, mỗi bước kiểm tra gì, ghi gì vào đâu, và vì sao hệ thống biết tháng nào cần xử lý. Đọc xong mục 1–7 là đủ để trình bày đồ án. Mục 9 gom các câu hội đồng hay hỏi.
 
 ## 1. Bài toán
 
@@ -50,12 +50,12 @@ Data Lake (MinIO) giữ dữ liệu dạng file, rẻ, chứa được nhiều. 
 - **Airflow:** lập lịch theo tháng, chạy bù (catchup), retry, xem log và trạng thái từng task trên giao diện web.
 - **Docker Compose:** 5 container dựng bằng một lệnh, ai cũng chạy lại được.
 
-## 3. Một tháng đi qua hệ thống: 8 task của DAG
+## 3. Một tháng đi qua hệ thống: 9 task của DAG
 
 File DAG: `dags/nyc_taxi_pipeline.py`. Mỗi lần chạy có một **kỳ** (period) dạng `YYYY-MM`, lấy từ `data_interval_start` của Airflow, hoặc từ tham số `period` khi chạy tay.
 
 ```
-wait_for_tlc ► download_raw ► check_changes ► ingest_bronze ► clean_silver ► dq_silver ► load_dw ► dq_warehouse
+wait_for_tlc ► download_raw ► check_changes ► ingest_bronze ► clean_silver ► dq_silver ► load_dw ► dq_warehouse ► build_mart
 ```
 
 Mọi task trừ `wait_for_tlc` đều gọi `docker exec` vào container `nyc-spark` để chạy script. Script thoát với mã khác 0 thì Airflow đánh dấu task đỏ, các task sau thành `upstream_failed`.
@@ -167,6 +167,14 @@ Có kiểm tra không đạt thì script thoát mã 1, `load_dw` không chạy. 
 
 `quality_check.py warehouse <kỳ>`: số dòng fact = số dòng Silver, đủ số ngày của tháng, không có tiền âm, không có thời lượng ≤ 0.
 
+### 3.9 `build_mart`: tổng hợp cho dashboard
+
+`scripts/build_mart.py <kỳ>` gom bảng fact của tháng (khoảng 20 triệu dòng) thành bảng `dw.agg_trip_daily`, mỗi dòng là một tổ hợp ngày × hãng × khu vực đón (khoảng 30 nghìn dòng/tháng). Bảng lưu sẵn tổng số chuyến, tiền, thời gian chờ (dạng tổng và số đếm để tính trung bình đúng khi gộp nhiều ngày), số chuyến vào CBD.
+
+Cũng cập nhật tăng dần: xoá phần của tháng rồi tính lại trong một giao dịch, sau đó đối chiếu tổng số chuyến trong mart với số dòng fact. Lệch thì rollback.
+
+Dashboard (mục 7) chỉ đọc bảng này, nên biểu đồ hiện trong chưa tới một giây thay vì phải quét 240 triệu dòng.
+
 ## 4. Data Warehouse
 
 ### 4.1 Star schema
@@ -257,7 +265,33 @@ Mở `sql/demo_incremental.sql` song song với Airflow UI.
 - **D. Dữ liệu lỗi bị chặn.** Nạp file hỏng trong `data/raw/test/` → `ingest_bronze` FAILED. Hoặc hạ ngưỡng trong `quality_check.py` → `dq_silver` đỏ, `load_dw` không chạy.
 - **So sánh thời gian:** truy vấn 6 cho thời gian xử lý một tháng. Nạp lại toàn bộ N tháng tốn khoảng N lần như vậy; nạp tăng dần chỉ tốn một lần.
 
-## 7. Dựng lại từ đầu
+## 7. Dashboard và kiểm thử
+
+### Dashboard
+
+Container `nyc-dashboard` (Streamlit, mã nguồn `dashboard/app.py`) chạy ở http://localhost:8501, gồm 3 tab:
+
+- **Tổng quan:** 5 chỉ số chính, và biểu đồ cho Q1–Q5 (số chuyến, tiền tài xế theo tháng và hãng; chuyến theo quận; thời gian chờ; phí CBD). Lọc theo khoảng tháng và hãng.
+- **Chất lượng dữ liệu:** bản đồ nhiệt tỷ lệ vi phạm R01–R06, F01–F11 theo tháng (`meta.dq_result`), kết quả 2 cổng kiểm tra (`meta.dq_check_log`).
+- **Trạng thái pipeline:** bảng `meta.period_state` và thời gian xử lý từng kỳ.
+
+### Unit test
+
+Quy tắc làm sạch nằm trong `scripts/rules.py`, phần biến đổi sang fact và lịch nghỉ lễ nằm trong `scripts/dw_transform.py`. Hai file này tách riêng khỏi các script chạy chính nên test được mà không cần MinIO hay Postgres. Thư mục `tests/` có 43 test:
+
+- `test_rules.py`: mỗi quy tắc R02–R06 và F01–F11 có một dòng vi phạm; dòng hợp lệ không bị loại; vi phạm nhiều quy tắc thì ghi quy tắc đầu; kỳ 2026 không bị nhầm sang 2025.
+- `test_dw_transform.py`: khoá ngày, hãng, mã hoá bit `trip_type_key` và `dq_flag_key`; ngày nghỉ lễ 2025 khớp lịch OPM, ngày lễ rơi vào cuối tuần được nghỉ bù.
+- `test_state.py`: đọc mã kỳ, sha256.
+
+Chạy test:
+
+```powershell
+docker exec nyc-spark python3 -m pytest -q tests
+```
+
+Trên máy có Java 17 thì chạy được bằng `.venv` (`python -m pytest -q tests`). Test từng phát hiện một lỗi thật: công thức tốc độ chia cho `trip_time`, mà `trip_time` có thể bằng 0. Spark 3.5 trả NULL nên trước đây không lộ, còn Spark 4 báo lỗi. Code giờ chỉ tính tốc độ khi `trip_time > 0`.
+
+## 8. Dựng lại từ đầu
 
 ```powershell
 docker compose down -v          # xoá cả volume: mất toàn bộ dữ liệu trong Postgres
@@ -271,9 +305,9 @@ Khi volume Postgres trống, Postgres tự chạy `sql/init/` theo thứ tự:
 3. `03_dw.sql`: bảng dim, fact (chưa có partition), `dw_log`.
 4. `04_dims.sql`: nạp `dim_company`, `dim_trip_type`, `dim_dq_flag`, `dim_zone` từ CSV.
 
-Sau đó bật DAG là đủ. Dữ liệu MinIO nằm trong `./minio-data`; `down -v` không xoá thư mục này.
+Sau đó bật DAG là đủ. Bảng `dw.agg_trip_daily` cũng được tạo sẵn ở `03_dw.sql`. Dữ liệu MinIO nằm trong `./minio-data`; `down -v` không xoá thư mục này.
 
-## 8. Câu hội đồng hay hỏi
+## 9. Câu hội đồng hay hỏi
 
 **Vì sao cần Bronze khi đã có file trong `data/raw`?** `data/raw` là vùng tạm trên một máy. Bronze là kho lưu trữ chính thức, có cấu trúc thư mục theo kỳ và hash trong metadata. Khi đổi quy tắc làm sạch, chỉ cần chạy lại từ Bronze.
 
@@ -289,10 +323,10 @@ Sau đó bật DAG là đủ. Dữ liệu MinIO nằm trong `./minio-data`; `dow
 
 **Dữ liệu lớn hơn thì sao?** Spark chạy trên cluster thay vì `local[4]`. MinIO thay bằng S3. Kho có thể chuyển sang hệ cột như ClickHouse, BigQuery hay Redshift; Postgres là hệ lưu theo dòng nên truy vấn tổng hợp trên hàng trăm triệu dòng sẽ chậm dần.
 
-## 9. Hạn chế và hướng phát triển
+## 10. Hạn chế và hướng phát triển
 
 - Spark và Airflow chạy trên một máy, mỗi lúc xử lý một tháng.
 - `dim_zone` nạp một lần, không theo dõi lịch sử thay đổi khu vực (chưa có SCD type 2). Danh mục của TLC gần như không đổi nên chấp nhận được.
-- Chưa có dashboard; phân tích qua 5 truy vấn SQL trong `sql/query_dw.sql`. Có thể thêm Metabase hoặc Superset vào docker-compose.
-- Chưa có unit test cho các quy tắc làm sạch.
+- Dashboard đọc bảng tổng hợp theo ngày; muốn phân tích theo giờ hoặc theo điểm trả khách thì phải thêm bảng tổng hợp khác hoặc truy vấn thẳng bảng fact.
+- Test mới phủ phần quy tắc và biến đổi; chưa có test tích hợp chạy cả pipeline trên dữ liệu mẫu.
 - Chưa gửi cảnh báo (email/Slack) khi pipeline lỗi; hiện chỉ xem trên Airflow UI.

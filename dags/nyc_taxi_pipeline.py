@@ -1,7 +1,7 @@
 """DAG nyc_taxi_pipeline: mỗi lần chạy xử lý đúng 1 tháng dữ liệu HVFHV (cập nhật tăng dần).
 
     wait_for_tlc -> download_raw -> check_changes -> ingest_bronze -> clean_silver
-                 -> dq_silver -> load_dw -> dq_warehouse
+                 -> dq_silver -> load_dw -> dq_warehouse -> build_mart
 
 - Kỳ xử lý = tháng của data_interval_start (run tháng 2026-01 được Airflow tạo vào 01/02/2026).
   Chạy tay có thể ép kỳ bằng tham số period, và force=True để chạy lại dù file không đổi.
@@ -10,6 +10,7 @@
   cho tới khi file có trên TLC. Trong lúc chờ task ở trạng thái up_for_reschedule, không chiếm slot.
 - check_changes so sha256 file nguồn với meta.period_state: file không đổi và cả 3 tầng đã
   SUCCESS thì bỏ qua các task phía sau (skipped).
+- build_mart tổng hợp tháng vừa nạp vào dw.agg_trip_daily cho dashboard (http://localhost:8501).
 """
 from datetime import datetime, timedelta
 from urllib.error import HTTPError
@@ -144,5 +145,11 @@ with DAG(
         retries=0,
     )
 
+    build_mart = PythonOperator(
+        task_id="build_mart",
+        python_callable=chay_trong_spark,
+        op_args=[["python3", "scripts/build_mart.py", PERIOD]],
+    )
+
     (wait_for_tlc >> download_raw >> check_changes >> ingest_bronze >> clean_silver
-     >> dq_silver >> load_dw >> dq_warehouse)
+     >> dq_silver >> load_dw >> dq_warehouse >> build_mart)
