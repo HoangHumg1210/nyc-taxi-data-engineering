@@ -45,6 +45,8 @@ services:
     environment:
       MINIO_ENDPOINT: minio:9000
       SPARK_LOCAL_DIRS: /spark-tmp
+      # để "python3 -m pytest" import được pyspark mà không qua spark-submit
+      PYTHONPATH: /opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.7-src.zip
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
     ports:
