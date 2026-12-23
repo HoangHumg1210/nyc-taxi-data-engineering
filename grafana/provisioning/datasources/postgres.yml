@@ -1,0 +1,24 @@
+apiVersion: 1
+datasources:
+  # kho dữ liệu: schema meta chứa log xử lý và kết quả kiểm tra chất lượng
+  - name: Warehouse
+    uid: warehouse
+    type: postgres
+    url: postgres:5432
+    user: $POSTGRES_USER
+    jsonData:
+      database: $POSTGRES_DB
+      sslmode: disable
+    secureJsonData:
+      password: $POSTGRES_PASSWORD
+  # database riêng của Airflow, chỉ dùng để lấy thời gian chạy từng tác vụ
+  - name: AirflowDB
+    uid: airflowdb
+    type: postgres
+    url: airflow-db:5432
+    user: airflow
+    jsonData:
+      database: airflow
+      sslmode: disable
+    secureJsonData:
+      password: airflow

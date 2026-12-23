@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data" / "raw"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 BASE_URL = "https://d37ci6vzurychx.cloudfront.net"
-FIRST_PERIOD = "2025-01"      # kỳ đầu tiên của hệ thống
+FIRST_PERIOD = "2025-01"
 
 
 def remote_size(url):
@@ -22,7 +22,7 @@ def remote_size(url):
 
 
 def is_published(url):
-    """TLC đã công bố file chưa? File chưa có thì CloudFront trả 403/404."""
+    # file chưa công bố thì CloudFront trả 403 hoặc 404
     try:
         return remote_size(url) > 0
     except HTTPError as e:
@@ -32,7 +32,6 @@ def is_published(url):
 
 
 def all_periods_until_now():
-    """Mọi kỳ từ FIRST_PERIOD đến tháng hiện tại."""
     y, m = parse_period(FIRST_PERIOD)
     m = int(m)
     today = date.today()
@@ -73,8 +72,7 @@ def download_file(filename, url, folder=DATA_DIR):
         return False
 
 
-# Ví dụ: download_data.py 2026-01 -> tải đúng kỳ đó, TLC chưa công bố thì báo lỗi
-#         download_data.py         -> tải mọi kỳ từ FIRST_PERIOD đến nay, kỳ nào chưa công bố thì bỏ qua
+# Gọi không kèm kỳ thì tải mọi kỳ đến nay và bỏ qua kỳ TLC chưa công bố
 explicit = bool(sys.argv[1:])
 periods = sys.argv[1:] or all_periods_until_now()
 
@@ -92,4 +90,4 @@ ok = download_file("taxi_zones.zip", f"{BASE_URL}/misc/taxi_zones.zip") and ok
 
 print("Hoàn thành!")
 if not ok:
-    sys.exit(1)   # báo lỗi cho Airflow
+    sys.exit(1)

@@ -1,4 +1,3 @@
-"""Kiểm tra cách đọc mã kỳ (scripts/state.py)."""
 import pytest
 from state import get_sha256, parse_period, periods_from_args
 

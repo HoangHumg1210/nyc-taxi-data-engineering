@@ -1,4 +1,3 @@
-"""Các hàm dùng chung cho mọi script: hash file, đọc/ghi meta.period_state, xử lý mã kỳ."""
 import hashlib
 import re
 from datetime import datetime
@@ -10,7 +9,7 @@ PERIOD_RE = re.compile(r"^(\d{4})-(\d{2})$")
 
 
 def parse_period(period):
-    """'2026-01' -> (2026, '01'). Sai định dạng thì báo lỗi luôn, không đoán."""
+    # trả về (2026, '01'), tháng giữ dạng chuỗi để ghép đường dẫn
     m = PERIOD_RE.match(period.strip())
     if not m or not 1 <= int(m.group(2)) <= 12:
         raise ValueError(f"Kỳ không hợp lệ: {period!r} (đúng dạng YYYY-MM, vd 2026-01)")
@@ -18,7 +17,6 @@ def parse_period(period):
 
 
 def local_periods():
-    """Các kỳ đang có file nguồn trong data/raw, sắp theo thời gian."""
     found = []
     for f in RAW_DIR.glob("fhvhv_tripdata_*.parquet"):
         p = f.stem.replace("fhvhv_tripdata_", "")
@@ -28,7 +26,7 @@ def local_periods():
 
 
 def periods_from_args(args):
-    """Tham số dòng lệnh -> danh sách kỳ. Không truyền gì thì lấy mọi kỳ có file trong data/raw."""
+    # không truyền kỳ nào thì lấy mọi kỳ có file trong data/raw
     periods = list(args) or local_periods()
     for p in periods:
         parse_period(p)
@@ -37,19 +35,17 @@ def periods_from_args(args):
 
 def get_sha256(path):
     h = hashlib.sha256()
-    with open(path, 'rb') as f:
+    with open(path, "rb") as f:
         while True:
-            chunk = f.read(1024*1024)
+            chunk = f.read(1024 * 1024)
             if not chunk:
                 break
-
             h.update(chunk)
     return h.hexdigest()
 
-# Ghi trạng thái: chưa có dòng thì thêm, có rồi thì cập nhật
-def update_state(conn, period, **cols):
-    cols['updated_at'] = datetime.now()
 
+def update_state(conn, period, **cols):
+    cols["updated_at"] = datetime.now()
     names = list(cols)
     sql = (f"INSERT INTO meta.period_state (period, {', '.join(names)}) "
            f"VALUES (%s, {', '.join(['%s'] * len(names))}) "
@@ -60,10 +56,11 @@ def update_state(conn, period, **cols):
     conn.commit()
     cur.close()
 
-# Đọc trạng thái
+
 def get_state(conn, period):
     cur = conn.cursor()
-    cur.execute("SELECT source_sha256, bronze_status, silver_status, dw_status FROM meta.period_state WHERE period = %s", (period,))
+    cur.execute("SELECT source_sha256, bronze_status, silver_status, dw_status "
+                "FROM meta.period_state WHERE period = %s", (period,))
     row = cur.fetchone()
     cur.close()
     return row

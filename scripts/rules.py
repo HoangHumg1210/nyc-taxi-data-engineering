@@ -1,10 +1,6 @@
-"""Quy tắc làm sạch tầng Silver: chuẩn hoá cột, R01-R06 (loại bỏ), F01-F11 (gắn cờ).
-
-Tách riêng khỏi clean_silver.py để test được (tests/test_rules.py) mà không cần MinIO/Postgres.
-"""
 from pyspark.sql import functions as F
 
-# Cot goc -> ten cot moi -> kieu du lieu
+# (cột gốc, tên mới, kiểu dữ liệu)
 COLUMNS = [
     ("hvfhs_license_num", "hvfhs_license_num", "string"),
     ("dispatching_base_num", "dispatching_base_num", "string"),
@@ -36,9 +32,8 @@ COLUMNS = [
 FLAG_COLS = ["shared_request_flag", "shared_match_flag", "access_a_ride_flag", "wav_request_flag", "wav_match_flag"]
 COMPANIES = {"HV0002": "Juno", "HV0003": "Uber", "HV0004": "Via", "HV0005": "Lyft"}
 AIRPORTS = [1, 132, 138]  # Newark, JFK, LaGuardia
-TRIP_TIME_MAX_DIFF = 120
+TRIP_TIME_MAX_DIFF = 120  # giây
 
-# Ma quy tac gan co -> ten cot co
 FLAG_RULES = {
     "F01": "is_dst_affected",
     "F02": "is_request_after_pickup",
@@ -55,16 +50,14 @@ FLAG_RULES = {
 
 
 def standardize(df):
-    # Thieu cot thi dung luon, khong xu ly tiep
-    missing = [old for old, new, kieu in COLUMNS if old not in df.columns]
+    missing = [old for old, _, _ in COLUMNS if old not in df.columns]
     if missing:
         raise Exception("Thiếu cột: " + ", ".join(missing))
-    # Doi ten cot va ep kieu
-    return df.select([F.col(old).cast(kieu).alias(new) for old, new, kieu in COLUMNS])
+    return df.select([F.col(old).cast(dtype).alias(new) for old, new, dtype in COLUMNS])
 
 
 def check_rules(df, year, month, zone_ids):
-    # Quy tac loai bo (cach ly): vi pham quy tac nao truoc thi ghi ma quy tac do
+    # Dòng vi phạm nhiều quy tắc thì chỉ ghi quy tắc đầu tiên
     bad_flag = F.lit(False)
     for c in FLAG_COLS:
         bad_flag = bad_flag | F.coalesce(~F.col(c).isin("Y", "N"), F.lit(True))
@@ -80,17 +73,19 @@ def check_rules(df, year, month, zone_ids):
     )
     df = df.withColumn("reject_reason", reason)
 
-    # Quy tac gan co: giu dong, them cot true/false
+    # Các cờ F01-F11, dòng vẫn được giữ lại
     real_seconds = F.col("dropoff_datetime").cast("long") - F.col("pickup_datetime").cast("long")
-    # chỉ tính khi trip_time > 0 (dòng trip_time <= 0 đã bị loại ở R05); tránh chia cho 0
     speed = F.when(F.col("trip_time") > 0, F.col("trip_miles") / (F.col("trip_time") / 3600))
     is_dst = F.col("dropoff_datetime") < F.col("pickup_datetime")
-    # ngay doi gio: Chu nhat thu 2 cua thang 3 (bat dau gio mua he) va Chu nhat dau tien cua thang 11 (ket thuc gio mua he)
+    # Mỹ đổi giờ vào Chủ nhật thứ 2 của tháng 3 và Chủ nhật đầu tiên của tháng 11
     p = F.col("pickup_datetime")
-    dst_day = (((F.month(p) == 3) & F.dayofmonth(p).between(8, 14)) | ((F.month(p) == 11) & F.dayofmonth(p).between(1, 7))) & (F.dayofweek(p) == 1)
-    # gio khong ton tai khi bat dau gio mua he: 2h sang ngay doi gio thang 3
+    dst_day = (F.dayofweek(p) == 1) & (
+        ((F.month(p) == 3) & F.dayofmonth(p).between(8, 14))
+        | ((F.month(p) == 11) & F.dayofmonth(p).between(1, 7))
+    )
+    # 2 giờ sáng ngày đổi giờ tháng 3 không tồn tại
     is_dst = is_dst | (dst_day & (F.month(p) == 3) & (F.hour(p) == 2))
-    # chuyen di qua thoi diem doi gio: (gio tra - gio don) lech trip_time khoang 1 gio
+    # chuyến đi qua lúc đổi giờ thì (giờ trả - giờ đón) lệch trip_time khoảng 1 giờ
     is_dst = is_dst | (dst_day & (F.abs(F.abs(real_seconds - F.col("trip_time")) - 3600) <= 600))
     not_airport = ~F.col("pu_location_id").isin(AIRPORTS) & ~F.col("do_location_id").isin(AIRPORTS)
 
@@ -111,20 +106,18 @@ def check_rules(df, year, month, zone_ids):
     for name, cond in flags.items():
         df = df.withColumn(name, F.coalesce(cond, F.lit(False)))
 
-    # Cot tinh them
-    company = F.when(F.col("hvfhs_license_num") == "HV0003", "Uber").when(F.col("hvfhs_license_num") == "HV0005", "Lyft") \
-        .when(F.col("hvfhs_license_num") == "HV0002", "Juno").when(F.col("hvfhs_license_num") == "HV0004", "Via")
-    total = F.col("base_passenger_fare") + F.col("tolls") + F.col("bcf") + F.col("sales_tax") + F.col("congestion_surcharge") \
-        + F.col("airport_fee") + F.col("cbd_congestion_fee") + F.col("tips")
+    company = F.coalesce(*[F.when(F.col("hvfhs_license_num") == code, name) for code, name in COMPANIES.items()])
+    total = (F.col("base_passenger_fare") + F.col("tolls") + F.col("bcf") + F.col("sales_tax")
+             + F.col("congestion_surcharge") + F.col("airport_fee") + F.col("cbd_congestion_fee") + F.col("tips"))
     wait = (F.col("pickup_datetime").cast("long") - F.col("request_datetime").cast("long")) / 60
-    df = (
+    return (
         df.withColumn("company", company)
-        # thoi luong lay tu trip_time vi khong bi anh huong khi doi gio
+        # lấy từ trip_time vì không bị ảnh hưởng khi đổi giờ
         .withColumn("trip_duration_min", F.round(F.col("trip_time") / 60, 2))
         .withColumn("trip_time_diff_sec", F.abs(F.col("trip_time") - real_seconds))
-        # thoi gian cho chi tinh khi dat xe truoc khi don
         .withColumn("wait_time_min", F.when(~F.col("is_request_after_pickup"), F.round(wait, 2)))
         .withColumn("total_passenger_amount", F.round(total, 2))
-        .withColumn("driver_pay_ratio", F.when(F.col("base_passenger_fare") > 0, F.round(F.col("driver_pay") / F.col("base_passenger_fare"), 4)))
+        .withColumn("driver_pay_ratio", F.when(
+            F.col("base_passenger_fare") > 0,
+            F.round(F.col("driver_pay") / F.col("base_passenger_fare"), 4)))
     )
-    return df

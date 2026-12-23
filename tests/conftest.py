@@ -1,19 +1,14 @@
-"""Cấu hình chung cho pytest: thêm scripts/ vào đường dẫn import và tạo 1 SparkSession cục bộ.
-
-Chạy trong container Spark:  docker exec nyc-spark python3 -m pytest -q tests
-"""
 import os
 import sys
 
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
-# Spark chạy worker Python bằng lệnh "python3"; trên Windows không có lệnh này -> dùng đúng Python đang chạy
+# Windows không có lệnh python3 mà Spark gọi mặc định
 os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
 os.environ.setdefault("PYSPARK_DRIVER_PYTHON", sys.executable)
 
-# Cột gốc của file TLC (trước khi chuẩn hoá) và 1 dòng hợp lệ làm mẫu.
-# Mọi giá trị để dạng chuỗi, standardize() sẽ ép kiểu giống khi chạy thật.
+# Để giá trị dạng chuỗi, standardize() ép kiểu như khi chạy thật
 RAW_COLUMNS = ["hvfhs_license_num", "dispatching_base_num", "originating_base_num", "request_datetime",
                "on_scene_datetime", "pickup_datetime", "dropoff_datetime", "PULocationID", "DOLocationID",
                "trip_miles", "trip_time", "base_passenger_fare", "tolls", "bcf", "sales_tax",
@@ -67,7 +62,7 @@ def spark():
 
 @pytest.fixture
 def make_raw(spark):
-    """make_raw({"trip_time": "0"}, {...}) -> DataFrame dạng file TLC, mỗi dict là 1 dòng (ghi đè dòng mẫu)."""
+    # mỗi dict là một dòng, ghi đè lên VALID_ROW
     from pyspark.sql.types import StringType, StructField, StructType
     schema = StructType([StructField(c, StringType()) for c in RAW_COLUMNS])
 

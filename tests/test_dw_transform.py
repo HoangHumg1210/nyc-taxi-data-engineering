@@ -1,4 +1,3 @@
-"""Kiểm tra phần biến đổi Silver -> fact (scripts/dw_transform.py) và lịch nghỉ lễ của dim_date."""
 from datetime import date
 
 from conftest import ZONE_IDS

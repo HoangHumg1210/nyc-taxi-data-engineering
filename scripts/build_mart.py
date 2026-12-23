@@ -1,18 +1,9 @@
-"""Tầng mart: tổng hợp bảng fact của 1 tháng thành dw.agg_trip_daily (ngày x hãng x khu vực đón).
-
-Bảng fact khoảng 20 triệu dòng/tháng; bảng tổng hợp chỉ khoảng 30 nghìn dòng/tháng nên dashboard
-và các báo cáo đọc rất nhanh. Cập nhật tăng dần như các tầng khác: chạy lại tháng nào thì
-xoá phần của tháng đó rồi tính lại, trong cùng 1 giao dịch.
-
-Ví dụ: build_mart.py 2026-01   (không truyền thì làm mọi tháng đã có partition trong kho)
-"""
 import os
 import sys
 from datetime import date, datetime
 
-import psycopg2
-
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from connections import connect_postgres
 from state import parse_period, periods_from_args
 
 CREATE_SQL = """
@@ -59,14 +50,7 @@ group by pickup_date_key, company_key, pu_zone_key
 """
 
 
-def connect():
-    return psycopg2.connect(host=os.getenv("POSTGRES_HOST"), port=os.getenv("POSTGRES_PORT"),
-                            dbname=os.getenv("POSTGRES_DB"), user=os.getenv("POSTGRES_USER"),
-                            password=os.getenv("POSTGRES_PASSWORD"))
-
-
 def dw_periods(cur):
-    """Các tháng đang có partition trong bảng fact."""
     cur.execute("""select c.relname from pg_inherits i join pg_class c on c.oid = i.inhrelid
                    where i.inhparent = 'dw.fact_trip'::regclass order by 1""")
     # fact_trip_2026_01 -> 2026-01
@@ -104,7 +88,7 @@ def refresh(conn, period):
 
 
 if __name__ == "__main__":
-    conn = connect()
+    conn = connect_postgres()
     cur = conn.cursor()
     cur.execute(CREATE_SQL)
     conn.commit()

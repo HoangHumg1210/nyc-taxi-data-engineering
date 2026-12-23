@@ -61,20 +61,6 @@ services:
     command: tail -f /dev/null
     restart: unless-stopped
 
-  # Dashboard khai thác kho dữ liệu: http://localhost:8501
-  dashboard:
-    build: ./dashboard
-    container_name: nyc-dashboard
-    depends_on:
-      - postgres
-    env_file: .env
-    environment:
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: "5432"
-    ports:
-      - "127.0.0.1:8501:8501"
-    restart: unless-stopped
-
   # Database riêng để Airflow lưu trạng thái (DAG nào chạy, task nào lỗi, ...
   airflow-db:
     image: postgres:17
@@ -119,8 +105,30 @@ services:
       exec airflow webserver"
     restart: unless-stopped
 
+  # Giám sát pipeline: http://localhost:3000
+  grafana:
+    image: grafana/grafana:11.6.0
+    container_name: nyc-grafana
+    depends_on:
+      - postgres
+      - airflow-db
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana-dashboards/pipeline_monitoring.json
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana-dashboards:ro
+    restart: unless-stopped
+
 volumes:
   minio_data:
   postgres_data:
   spark_tmp:
   airflow_db_data:
+  grafana_data:

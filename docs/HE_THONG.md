@@ -142,7 +142,7 @@ Danh sách đầy đủ kèm lý do nằm trong bảng `meta.dq_rule` (`sql/init
 
 - Lần chạy Silver gần nhất là SUCCESS và đối soát khớp.
 - Tỷ lệ giữ lại ≥ 99% số dòng Bronze.
-- Số dòng không lệch quá 20% so với trung bình các tháng khác, để bắt file thiếu dữ liệu.
+- Số dòng nằm trong khoảng trung bình ± 3 độ lệch chuẩn (3σ) của các tháng khác, để bắt file thiếu dữ liệu. Đây là giới hạn kiểm soát của biểu đồ Shewhart; cần ít nhất 3 tháng khác mới kiểm tra.
 - Tỷ lệ vi phạm từng quy tắc dưới ngưỡng: R ≤ 0,5%; F02 ≤ 2%; F06 ≤ 1,5%; F11 ≤ 6%; các cờ khác ≤ 1%. Ngưỡng đặt dựa trên số liệu thực tế 12 tháng 2025.
 
 Có kiểm tra không đạt thì script thoát mã 1, `load_dw` không chạy. Dữ liệu bất thường không lọt vào kho. Mọi kết quả, đạt hay không, đều ghi vào `meta.dq_check_log`. Task này đặt `retries=0` vì dữ liệu không tự đổi, thử lại cũng vô ích.
@@ -167,13 +167,13 @@ Có kiểm tra không đạt thì script thoát mã 1, `load_dw` không chạy. 
 
 `quality_check.py warehouse <kỳ>`: số dòng fact = số dòng Silver, đủ số ngày của tháng, không có tiền âm, không có thời lượng ≤ 0.
 
-### 3.9 `build_mart`: tổng hợp cho dashboard
+### 3.9 `build_mart`: tổng hợp phục vụ phân tích
 
 `scripts/build_mart.py <kỳ>` gom bảng fact của tháng (khoảng 20 triệu dòng) thành bảng `dw.agg_trip_daily`, mỗi dòng là một tổ hợp ngày × hãng × khu vực đón (khoảng 30 nghìn dòng/tháng). Bảng lưu sẵn tổng số chuyến, tiền, thời gian chờ (dạng tổng và số đếm để tính trung bình đúng khi gộp nhiều ngày), số chuyến vào CBD.
 
 Cũng cập nhật tăng dần: xoá phần của tháng rồi tính lại trong một giao dịch, sau đó đối chiếu tổng số chuyến trong mart với số dòng fact. Lệch thì rollback.
 
-Dashboard (mục 7) chỉ đọc bảng này, nên biểu đồ hiện trong chưa tới một giây thay vì phải quét 240 triệu dòng.
+Công cụ phân tích hoặc BI có thể đọc bảng này thay vì phải quét 240 triệu dòng.
 
 ## 4. Data Warehouse
 
@@ -265,15 +265,18 @@ Mở `sql/demo_incremental.sql` song song với Airflow UI.
 - **D. Dữ liệu lỗi bị chặn.** Nạp file hỏng trong `data/raw/test/` → `ingest_bronze` FAILED. Hoặc hạ ngưỡng trong `quality_check.py` → `dq_silver` đỏ, `load_dw` không chạy.
 - **So sánh thời gian:** truy vấn 6 cho thời gian xử lý một tháng. Nạp lại toàn bộ N tháng tốn khoảng N lần như vậy; nạp tăng dần chỉ tốn một lần.
 
-## 7. Dashboard và kiểm thử
+## 7. Giám sát và kiểm thử
 
-### Dashboard
+### Giám sát bằng Grafana
 
-Container `nyc-dashboard` (Streamlit, mã nguồn `dashboard/app.py`) chạy ở http://localhost:8501, gồm 3 tab:
+Container `nyc-grafana` chạy ở http://localhost:3000. Nguồn dữ liệu và dashboard "Data Pipeline Monitoring" được nạp tự động từ thư mục `grafana/`, gồm:
 
-- **Tổng quan:** 5 chỉ số chính, và biểu đồ cho Q1–Q5 (số chuyến, tiền tài xế theo tháng và hãng; chuyến theo quận; thời gian chờ; phí CBD). Lọc theo khoảng tháng và hãng.
-- **Chất lượng dữ liệu:** bản đồ nhiệt tỷ lệ vi phạm R01–R06, F01–F11 theo tháng (`meta.dq_result`), kết quả 2 cổng kiểm tra (`meta.dq_check_log`).
-- **Trạng thái pipeline:** bảng `meta.period_state` và thời gian xử lý từng kỳ.
+- **Chỉ số chính:** số kỳ đã xong cả 3 lớp, số kỳ bị lệch số bản ghi, tốc độ xử lý của kỳ mới nhất (bản ghi/giây), dung lượng kho.
+- **Trạng thái từng kỳ:** trạng thái 3 lớp, số bản ghi gốc, số bị loại, độ lệch và lý do xử lý gần nhất. Đọc từ `meta.period_state`, `meta.silver_log`.
+- **Tỷ lệ vi phạm quy tắc theo tháng:** đọc từ `meta.dq_result`, ngưỡng lấy từ `meta.dq_check_log`. Ô cam là tháng cao hơn trung bình các tháng khác quá 3 độ lệch chuẩn (chỉ xét từ 0,01%), ô đỏ là vượt ngưỡng.
+- **Thời gian xử lý từng kỳ:** thời gian làm sạch và nạp kho, đọc từ `meta.silver_log`, `meta.dw_log`.
+- **Thời gian truy vấn:** so sánh bảng fact với bảng tổng hợp ở 5 truy vấn, đọc từ `meta.query_benchmark` (kết quả của `scripts/benchmark_query.py`).
+- **Nhật ký lỗi:** các lần pipeline dừng, gồm bước lỗi và lý do. Đọc từ các bảng log trong `meta`.
 
 ### Unit test
 
@@ -327,6 +330,6 @@ Sau đó bật DAG là đủ. Bảng `dw.agg_trip_daily` cũng được tạo s�
 
 - Spark và Airflow chạy trên một máy, mỗi lúc xử lý một tháng.
 - `dim_zone` nạp một lần, không theo dõi lịch sử thay đổi khu vực (chưa có SCD type 2). Danh mục của TLC gần như không đổi nên chấp nhận được.
-- Dashboard đọc bảng tổng hợp theo ngày; muốn phân tích theo giờ hoặc theo điểm trả khách thì phải thêm bảng tổng hợp khác hoặc truy vấn thẳng bảng fact.
+- Bảng mart tổng hợp theo ngày; muốn phân tích theo giờ hoặc theo điểm trả khách thì phải thêm bảng tổng hợp khác hoặc truy vấn thẳng bảng fact.
 - Test mới phủ phần quy tắc và biến đổi; chưa có test tích hợp chạy cả pipeline trên dữ liệu mẫu.
 - Chưa gửi cảnh báo (email/Slack) khi pipeline lỗi; hiện chỉ xem trên Airflow UI.

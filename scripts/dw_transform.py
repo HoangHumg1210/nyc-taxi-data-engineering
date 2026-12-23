@@ -1,23 +1,15 @@
-"""Phần biến đổi của tầng DW: Silver -> dòng fact, và lịch ngày nghỉ lễ cho dim_date.
-
-Tách riêng khỏi load_dw.py để test được (tests/test_dw_transform.py).
-"""
 import calendar
 from datetime import date, timedelta
 
 from pyspark.sql import functions as F
 
-# 5 cờ Y/N -> bit của trip_type_key
-TRIP_FLAGS = ["shared_request_flag",
-              "shared_match_flag",
-              "access_a_ride_flag",
+# Thứ tự trong 2 danh sách là vị trí bit của trip_type_key và dq_flag_key,
+# đổi thứ tự thì khóa trong kho sẽ sai
+TRIP_FLAGS = ["shared_request_flag", "shared_match_flag", "access_a_ride_flag",
               "wav_request_flag", "wav_match_flag"]
-
-# 11 cờ chất lượng F01-F11 -> bit của dq_flag_key
-DQ_FLAGS = ["is_dst_affected",
-            "is_request_after_pickup", "is_trip_time_mismatch", "is_zero_distance",
-            "is_abnormal_speed", "is_zero_fare", "is_invalid_airport_fee", "is_invalid_cbd_fee",
-            "is_invalid_congestion_fee", "is_shared_conflict", "is_unknown_zone"]
+DQ_FLAGS = ["is_dst_affected", "is_request_after_pickup", "is_trip_time_mismatch",
+            "is_zero_distance", "is_abnormal_speed", "is_zero_fare", "is_invalid_airport_fee",
+            "is_invalid_cbd_fee", "is_invalid_congestion_fee", "is_shared_conflict", "is_unknown_zone"]
 
 MONEY = ["base_passenger_fare", "tolls", "bcf", "sales_tax", "congestion_surcharge",
          "airport_fee", "cbd_congestion_fee", "tips", "driver_pay"]
@@ -27,9 +19,8 @@ FACT_COLS = ["pickup_date_key", "pickup_hour", "pu_zone_key", "do_zone_key", "co
 
 
 def holidays(year):
-    """Ngày nghỉ lễ liên bang Mỹ (5 U.S.C. 6103) của 1 năm, theo ngày nghỉ thực tế của OPM:
-    lễ rơi vào thứ Bảy thì nghỉ bù thứ Sáu, rơi vào Chủ nhật thì nghỉ bù thứ Hai."""
-    def nth_weekday(month, weekday, n):      # weekday: 0 = thứ Hai; n = -1 là lần cuối trong tháng
+    # Lễ liên bang Mỹ (5 U.S.C. 6103), rơi vào thứ Bảy thì nghỉ thứ Sáu, Chủ nhật thì nghỉ thứ Hai
+    def nth_weekday(month, weekday, n):  # weekday 0 là thứ Hai, n = -1 là lần cuối trong tháng
         days = [d for d in range(1, calendar.monthrange(year, month)[1] + 1)
                 if date(year, month, d).weekday() == weekday]
         return date(year, month, days[n])
@@ -59,7 +50,7 @@ def holidays(year):
 def to_fact(df):
     trip_type_key = sum(F.when(F.col(c) == "Y", 1 << i).otherwise(0) for i, c in enumerate(TRIP_FLAGS))
     dq_flag_key = sum(F.when(F.col(c), 1 << i).otherwise(0) for i, c in enumerate(DQ_FLAGS))
-    # thời gian cho chỉ tính khi đặt xe trước khi đón
+    # thời gian chờ chỉ tính khi đặt xe trước khi đón
     wait = F.col("pickup_datetime").cast("long") - F.col("request_datetime").cast("long")
 
     return df.select(

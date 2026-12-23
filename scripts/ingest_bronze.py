@@ -4,12 +4,12 @@ from datetime import datetime
 from pathlib import Path
 
 import boto3
-import psycopg2
 import pyarrow.parquet as pq
 from botocore.exceptions import ClientError
 from dotenv import load_dotenv
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from connections import connect_postgres
 from state import update_state, get_sha256, parse_period, periods_from_args
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -17,9 +17,16 @@ DATA_DIR = ROOT / "data" / "raw"
 load_dotenv(ROOT / ".env")
 
 BUCKET = os.getenv("MINIO_BUCKET_BRONZE", "bronze")
-EXPECTED_COLUMNS = ["hvfhs_license_num", "dispatching_base_num", "originating_base_num", "request_datetime", "on_scene_datetime", "pickup_datetime", "dropoff_datetime", "PULocationID", "DOLocationID", "trip_miles", "trip_time", "base_passenger_fare", "tolls", "bcf", "sales_tax", "congestion_surcharge", "airport_fee", "tips", "driver_pay", "shared_request_flag", "shared_match_flag", "access_a_ride_flag", "wav_request_flag", "wav_match_flag", "cbd_congestion_fee"]
+EXPECTED_COLUMNS = [
+    "hvfhs_license_num", "dispatching_base_num", "originating_base_num",
+    "request_datetime", "on_scene_datetime", "pickup_datetime", "dropoff_datetime",
+    "PULocationID", "DOLocationID", "trip_miles", "trip_time",
+    "base_passenger_fare", "tolls", "bcf", "sales_tax", "congestion_surcharge",
+    "airport_fee", "tips", "driver_pay",
+    "shared_request_flag", "shared_match_flag", "access_a_ride_flag",
+    "wav_request_flag", "wav_match_flag", "cbd_congestion_fee",
+]
 
-# Ket noi MinIO
 endpoint = os.getenv("MINIO_ENDPOINT", "http://localhost:9000")
 if not endpoint.startswith("http"):
     endpoint = "http://" + endpoint
@@ -29,8 +36,7 @@ s3 = boto3.client(
     aws_access_key_id=os.getenv("MINIO_ROOT_USER"),
     aws_secret_access_key=os.getenv("MINIO_ROOT_PASSWORD")
 )
-# Ket noi PostgreSQL
-conn = psycopg2.connect(host=os.getenv("POSTGRES_HOST", "localhost"), port=os.getenv("POSTGRES_PORT", "5433"), dbname=os.getenv("POSTGRES_DB"), user=os.getenv("POSTGRES_USER"), password=os.getenv("POSTGRES_PASSWORD"))
+conn = connect_postgres()
 
 
 def check_file(path, period):
@@ -51,7 +57,6 @@ def check_file(path, period):
     if pf.metadata.num_rows == 0:
         return False, "File không có bản ghi"
 
-    # chi doc cot pickup_datetime de kiem tra thang
     year, month = parse_period(period)
     pickup = pq.read_table(path, columns=["pickup_datetime"]).to_pandas()
     pickup_time = pickup["pickup_datetime"]
@@ -80,8 +85,12 @@ def get_old_sha256(key):
 
 def write_log(period, file_name, key, size, sha, rows, status, message, started_at):
     cur = conn.cursor()
-    sql = "INSERT INTO meta.ingestion_log (run_id, dataset, period, file_name, object_key, file_size_bytes, sha256, row_count, column_count, status, message, started_at, finished_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
-    cur.execute(sql, (RUN_ID, "fhvhv", period, file_name, key, size, sha, rows, len(EXPECTED_COLUMNS), status, message, started_at, datetime.now()))
+    sql = """INSERT INTO meta.ingestion_log
+             (run_id, dataset, period, file_name, object_key, file_size_bytes, sha256, row_count,
+              column_count, status, message, started_at, finished_at)
+             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"""
+    cur.execute(sql, (RUN_ID, "fhvhv", period, file_name, key, size, sha, rows,
+                      len(EXPECTED_COLUMNS), status, message, started_at, datetime.now()))
     conn.commit()
     cur.close()
 
@@ -117,7 +126,7 @@ def ingest(period, path=None):
                      bronze_status="SUCCESS", last_run_id=RUN_ID)
         return "SKIPPED"
 
-    # file da co tren Bronze nhung ma bam khac -> TLC cong bo lai -> nap lai
+    # TLC có thể công bố lại file của tháng cũ, khi đó mã băm khác và phải nạp lại
     message = None
     if old_sha is not None:
         message = "File thay đổi, nạp lại"
@@ -128,6 +137,7 @@ def ingest(period, path=None):
     update_state(conn, period, source_sha256=sha, bronze_rows=rows, bronze_status="SUCCESS",
                  silver_status="PENDING", dw_status="PENDING", last_run_id=RUN_ID)
     return "SUCCESS"
+
 
 def upload_reference(file_name):
     path = DATA_DIR / file_name
@@ -148,10 +158,7 @@ create_bucket()
 upload_reference("taxi_zone_lookup.csv")
 upload_reference("taxi_zones.zip")
 
-# Cách gọi:
-#   ingest_bronze.py 2026-01                 -> nạp 1 kỳ
-#   ingest_bronze.py 2026-01 duong/dan.parquet -> nạp 1 kỳ từ file khác (dùng để thử file lỗi)
-#   ingest_bronze.py                         -> nạp mọi kỳ đang có file trong data/raw
+# Tham số thứ hai là đường dẫn file khác, dùng để thử với file lỗi
 statuses = []
 if len(sys.argv) == 3 and sys.argv[2].endswith(".parquet"):
     statuses.append(ingest(sys.argv[1], Path(sys.argv[2])))
@@ -162,7 +169,5 @@ else:
 conn.close()
 print(f"\nHoàn thành! Thời gian chạy: {(datetime.now() - start).total_seconds():.1f} giây")
 
-# Báo cho Airflow biết là có lỗi
 if "FAILED" in statuses:
     sys.exit(1)
-

@@ -1,0 +1,944 @@
+{
+  "uid": "nyc-pipeline",
+  "title": "Data Pipeline Monitoring",
+  "tags": [
+    "nyc_taxi"
+  ],
+  "timezone": "utc",
+  "schemaVersion": 41,
+  "editable": true,
+  "refresh": "1m",
+  "time": {
+    "from": "2025-01-01T00:00:00.000Z",
+    "to": "now"
+  },
+  "timepicker": {
+    "hidden": true
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Kỳ đã hoàn thành",
+      "description": "Số kỳ xong cả 3 lớp / tổng số kỳ đã tiếp nhận",
+      "type": "stat",
+      "datasource": {
+        "type": "postgres",
+        "uid": "warehouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/.*/",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "warehouse"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) FILTER (WHERE bronze_status = 'SUCCESS' AND silver_status = 'SUCCESS' AND dw_status = 'SUCCESS')\n       || '/' || count(*) AS ky\nFROM meta.period_state"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Kỳ bị lệch số bản ghi",
+      "description": "Đúng thì bằng 0. Lệch khi Bronze khác Silver + cách ly + trùng, hoặc Silver khác kho",
+      "type": "stat",
+      "datasource": {
+        "type": "postgres",
+        "uid": "warehouse"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "suffix: kỳ"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "warehouse"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) FILTER (WHERE lech IS DISTINCT FROM 0) AS so_ky\nFROM (\n  SELECT p.period, abs(p.bronze_rows - p.silver_rows - s.rejected_rows - s.duplicate_rows) + abs(p.silver_rows - p.fact_rows) AS lech,\n         s.rejected_rows + s.duplicate_rows AS loai\n  FROM meta.period_state p\n  LEFT JOIN (SELECT DISTINCT ON (period) period, rejected_rows, duplicate_rows\n             FROM meta.silver_log WHERE status = 'SUCCESS' ORDER BY period, finished_at DESC) s USING (period)\n) t"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Tốc độ xử lý",
+      "description": "Số bản ghi của kỳ mới nhất / thời gian cả lần chạy trên Airflow (từ tải tệp đến bảng tổng hợp)",
+      "type": "stat",
+      "datasource": {
+        "type": "datasource",
+        "uid": "-- Mixed --"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "unit": "suffix: bản ghi/giây",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "warehouse"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT bronze_rows::float8 AS so_dong FROM meta.period_state WHERE dw_status = 'SUCCESS' ORDER BY period DESC LIMIT 1",
+          "hide": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "postgres",
+            "uid": "airflowdb"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT extract(epoch FROM r.end_date - r.start_date)::float8 AS giay\nFROM dag_run r JOIN task_instance t USING (dag_id, run_id)\nWHERE r.dag_id = 'nyc_taxi_pipeline' AND r.state = 'success' AND t.task_id = 'build_mart' AND t.state = 'success'\nORDER BY r.data_interval_start DESC LIMIT 1",
+          "hide": true
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "__expr__",
+            "uid": "__expr__"
+          },
+          "type": "math",
+          "expression": "$A / $B"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Dung lượng kho",
+      "description": "Tổng dung lượng các bảng trong schema dw trên PostgreSQL",
+      "type": "stat",
+      "datasource": {
+        "type": "postgres",
+        "uid": "warehouse"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "unit": "bytes",
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "warehouse"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT sum(pg_total_relation_size(c.oid))::float8 AS dung_luong\nFROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace\nWHERE n.nspname = 'dw' AND c.relkind = 'r'"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Trạng thái từng kỳ",
+      "description": "Bị loại = cách ly + trùng. Lệch: đúng thì bằng 0",
+      "type": "table",
+      "datasource": {
+        "type": "postgres",
+        "uid": "warehouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 11,
+        "h": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "center"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Tháng"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 80
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Bronze"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "SUCCESS": {
+                        "text": "✓",
+                        "color": "green",
+                        "index": 0
+                      },
+                      "FAILED": {
+                        "text": "✗",
+                        "color": "red",
+                        "index": 1
+                      },
+                      "PENDING": {
+                        "text": "…",
+                        "color": "orange",
+                        "index": 2
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 68
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Silver"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "SUCCESS": {
+                        "text": "✓",
+                        "color": "green",
+                        "index": 0
+                      },
+                      "FAILED": {
+                        "text": "✗",
+                        "color": "red",
+                        "index": 1
+                      },
+                      "PENDING": {
+                        "text": "…",
+                        "color": "orange",
+                        "index": 2
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 68
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Kho"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "SUCCESS": {
+                        "text": "✓",
+                        "color": "green",
+                        "index": 0
+                      },
+                      "FAILED": {
+                        "text": "✗",
+                        "color": "red",
+                        "index": 1
+                      },
+                      "PENDING": {
+                        "text": "…",
+                        "color": "orange",
+                        "index": 2
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 68
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Bản ghi gốc"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Bị loại"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 80
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Lệch"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 60
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 1
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Lý do xử lý gần nhất"
+            },
+            "properties": [
+              {
+                "id": "custom.align",
+                "value": "left"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "warehouse"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT to_char(to_date(p.period, 'YYYY-MM'), 'MM/YYYY') AS \"Tháng\",\n       coalesce(bronze_status, 'PENDING') AS \"Bronze\",\n       coalesce(silver_status, 'PENDING') AS \"Silver\",\n       coalesce(dw_status, 'PENDING') AS \"Kho\",\n       replace(to_char(bronze_rows, 'FM999,999,999'), ',', '.') AS \"Bản ghi gốc\",\n       replace(to_char(loai, 'FM999,999,990'), ',', '.') AS \"Bị loại\",\n       lech AS \"Lệch\",\n       reprocess_reason AS \"Lý do xử lý gần nhất\"\nFROM meta.period_state p JOIN (\n  SELECT p.period, abs(p.bronze_rows - p.silver_rows - s.rejected_rows - s.duplicate_rows) + abs(p.silver_rows - p.fact_rows) AS lech,\n         s.rejected_rows + s.duplicate_rows AS loai\n  FROM meta.period_state p\n  LEFT JOIN (SELECT DISTINCT ON (period) period, rejected_rows, duplicate_rows\n             FROM meta.silver_log WHERE status = 'SUCCESS' ORDER BY period, finished_at DESC) s USING (period)\n) t USING (period)\nORDER BY p.period DESC"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Tỷ lệ vi phạm quy tắc theo tháng (%)",
+      "description": "▲ cao hơn trung bình các tháng khác quá 3 độ lệch chuẩn (chỉ xét từ 0,01%): cần xem lại. ✗ vượt ngưỡng: pipeline dừng. Cột cuối lấy quy tắc cao nhất trong 11 quy tắc còn lại",
+      "type": "table",
+      "datasource": {
+        "type": "postgres",
+        "uid": "warehouse"
+      },
+      "gridPos": {
+        "x": 11,
+        "y": 4,
+        "w": 13,
+        "h": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "center",
+            "minWidth": 80,
+            "cellOptions": {
+              "type": "color-background",
+              "mode": "basic"
+            }
+          },
+          "mappings": [
+            {
+              "type": "regex",
+              "options": {
+                "pattern": "^(.*▲)$",
+                "result": {
+                  "text": "$1",
+                  "color": "orange",
+                  "index": 0
+                }
+              }
+            },
+            {
+              "type": "regex",
+              "options": {
+                "pattern": "^(.*✗)$",
+                "result": {
+                  "text": "$1",
+                  "color": "red",
+                  "index": 1
+                }
+              }
+            },
+            {
+              "type": "regex",
+              "options": {
+                "pattern": "^([0-9≤].*)$",
+                "result": {
+                  "text": "$1",
+                  "color": "transparent",
+                  "index": 2
+                }
+              }
+            }
+          ]
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Tháng"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 80
+              },
+              {
+                "id": "mappings",
+                "value": []
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "auto"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "warehouse"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "WITH tl AS (  -- tỷ lệ vi phạm (%) của từng quy tắc theo tháng\n  SELECT period, rule_id, 100.0 * failed_rows / nullif(total_rows, 0) AS p FROM meta.dq_result\n), ng AS (    -- ngưỡng của cổng chặn, lấy từ lần kiểm tra gần nhất\n  SELECT DISTINCT ON (check_name) left(check_name, 3) AS rule_id, substring(threshold FROM '[0-9.]+')::numeric AS nguong\n  FROM meta.dq_check_log WHERE check_name LIKE '___ vi phạm (%' ORDER BY check_name, checked_at DESC\n), ss AS (    -- so mỗi tháng với trung bình + 3 độ lệch chuẩn của các tháng khác\n  SELECT a.period, a.rule_id, a.p, n.nguong,\n         CASE WHEN a.p > n.nguong THEN 2\n              WHEN a.p >= 0.01 AND a.p > avg(b.p) + 3 * stddev_samp(b.p) THEN 1 ELSE 0 END AS muc\n  FROM tl a JOIN tl b ON b.rule_id = a.rule_id AND b.period <> a.period\n  LEFT JOIN ng n ON n.rule_id = a.rule_id\n  GROUP BY a.period, a.rule_id, a.p, n.nguong\n), gom AS (\n  SELECT period, CASE WHEN rule_id IN ('R06','F01','F02','F06','F07','F11') THEN rule_id ELSE 'KHAC' END AS cot, max(p) AS p, max(muc) AS muc\n  FROM ss GROUP BY 1, 2\n), o AS (\n  SELECT period, cot, replace(to_char(p, 'FM990.000'), '.', ',') || (ARRAY['', ' ▲', ' ✗'])[muc + 1] AS o FROM gom\n  UNION ALL\n  SELECT '9999', CASE WHEN rule_id IN ('R06','F01','F02','F06','F07','F11') THEN rule_id ELSE 'KHAC' END, '≤ ' || replace(concat_ws('–', min(nguong)::text, CASE WHEN max(nguong) > min(nguong) THEN max(nguong)::text END), '.', ',') FROM ng GROUP BY 2\n)\nSELECT CASE WHEN period = '9999' THEN 'Ngưỡng' ELSE to_char(to_date(period, 'YYYY-MM'), 'MM/YYYY') END AS \"Tháng\",\n       max(o) FILTER (WHERE cot = 'R06') AS \"R06 Tiền âm\",\n       max(o) FILTER (WHERE cot = 'F01') AS \"F01 Đổi giờ\",\n       max(o) FILTER (WHERE cot = 'F02') AS \"F02 Đặt sau đón\",\n       max(o) FILTER (WHERE cot = 'F06') AS \"F06 Cước = 0\",\n       max(o) FILTER (WHERE cot = 'F07') AS \"F07 Phí sân bay\",\n       max(o) FILTER (WHERE cot = 'F11') AS \"F11 Vùng lạ\",\n       max(o) FILTER (WHERE cot = 'KHAC') AS \"11 quy tắc còn lại\"\nFROM o GROUP BY period ORDER BY period DESC"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Thời gian xử lý từng kỳ (phút)",
+      "description": "Lần chạy thành công gần nhất. Bước nạp Bronze dưới 20 giây nên không vẽ",
+      "type": "barchart",
+      "datasource": {
+        "type": "postgres",
+        "uid": "warehouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 11,
+        "h": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "min": 0,
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 0
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Làm sạch"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "yellow"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Nạp kho"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "xField": "Tháng",
+        "stacking": "normal",
+        "showValue": "always",
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "warehouse"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "WITH t AS (\n  SELECT 'silver' AS buoc, period, started_at, finished_at FROM meta.silver_log WHERE status = 'SUCCESS'\n  UNION ALL\n  SELECT 'kho', period, started_at, finished_at FROM meta.dw_log WHERE status = 'SUCCESS'\n), moi_nhat AS (\n  SELECT DISTINCT ON (buoc, period) buoc, period, extract(epoch FROM finished_at - started_at) / 60 AS phut\n  FROM t ORDER BY buoc, period, finished_at DESC\n)\nSELECT to_char(to_date(period, 'YYYY-MM'), 'MM/YYYY') AS \"Tháng\",\n       (max(phut) FILTER (WHERE buoc = 'silver'))::float8 AS \"Làm sạch\",\n       (max(phut) FILTER (WHERE buoc = 'kho'))::float8 AS \"Nạp kho\"\nFROM moi_nhat GROUP BY period ORDER BY period"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Nhật ký lỗi",
+      "description": "Các lần pipeline dừng, mới nhất ở trên",
+      "type": "table",
+      "datasource": {
+        "type": "postgres",
+        "uid": "warehouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 30,
+        "w": 24,
+        "h": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "left"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Thời điểm"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 145
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Tháng"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 80
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Bước"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "warehouse"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT to_char(luc, 'DD/MM/YYYY HH24:MI') AS \"Thời điểm\",\n       to_char(to_date(period, 'YYYY-MM'), 'MM/YYYY') AS \"Tháng\", buoc AS \"Bước\", ly_do AS \"Lý do\"\nFROM (\n  SELECT finished_at AS luc, period, 'Nạp Bronze' AS buoc, message AS ly_do FROM meta.ingestion_log WHERE status = 'FAILED'\n  UNION ALL\n  SELECT finished_at, period, 'Làm sạch', message FROM meta.silver_log WHERE status = 'FAILED'\n  UNION ALL\n  SELECT finished_at, period, 'Nạp kho', message FROM meta.dw_log WHERE status = 'FAILED'\n  UNION ALL\n  SELECT checked_at, period, CASE stage WHEN 'silver' THEN 'Kiểm tra Silver' ELSE 'Kiểm tra kho' END,\n         check_name || ': ' || actual_value || ', ngưỡng ' || threshold\n  FROM meta.dq_check_log WHERE NOT passed\n) t ORDER BY luc DESC LIMIT 20"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Thời gian truy vấn: bảng fact và bảng tổng hợp",
+      "description": "Lần đo gần nhất của scripts/benchmark_query.py, mỗi truy vấn đo một lần",
+      "type": "table",
+      "datasource": {
+        "type": "postgres",
+        "uid": "warehouse"
+      },
+      "gridPos": {
+        "x": 11,
+        "y": 20,
+        "w": 13,
+        "h": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "left"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Mã"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 55
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Bảng fact"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "custom.width",
+                "value": 120
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Bảng tổng hợp"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "custom.width",
+                "value": 120
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Nhanh hơn"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "suffix: lần"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Kết quả"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 85
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "md"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "warehouse"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT query_id AS \"Mã\", query_name AS \"Truy vấn\", fact_ms::float8 AS \"Bảng fact\", mart_ms::float8 AS \"Bảng tổng hợp\",\n       (fact_ms / mart_ms)::float8 AS \"Nhanh hơn\", CASE WHEN is_same THEN 'Giống' ELSE 'Khác' END AS \"Kết quả\"\nFROM meta.query_benchmark\nWHERE run_id = (SELECT max(run_id) FROM meta.query_benchmark)\nORDER BY query_id"
+        }
+      ]
+    }
+  ]
+}

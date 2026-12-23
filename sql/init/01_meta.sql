@@ -51,3 +51,15 @@ create table if not exists meta.dq_check_log (
     passed boolean,
     checked_at timestamp default now()
 );
+
+-- Thời gian truy vấn trên bảng fact và bảng tổng hợp (benchmark_query.py)
+create table if not exists meta.query_benchmark (
+    id serial primary key,
+    run_id varchar(50),
+    query_id varchar(5),
+    query_name varchar(100),
+    fact_ms numeric(12,1),
+    mart_ms numeric(12,1),
+    is_same boolean,                 -- hai bảng có cho cùng kết quả không
+    measured_at timestamp default now()
+);

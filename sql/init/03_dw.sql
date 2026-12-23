@@ -88,7 +88,7 @@ create table if not exists dw.fact_trip (
 -- (CREATE TABLE IF NOT EXISTS dw.fact_trip_YYYY_MM PARTITION OF dw.fact_trip ...),
 -- nhờ vậy kho nhận được dữ liệu của bất kỳ tháng nào mà không phải sửa SQL.
 
--- ===== Mart: tổng hợp theo ngày x hãng x khu vực đón, phục vụ dashboard =====
+-- ===== Mart: tổng hợp theo ngày x hãng x khu vực đón, phục vụ phân tích =====
 -- build_mart.py làm mới từng tháng sau khi nạp kho
 create table if not exists dw.agg_trip_daily (
     pickup_date_key int not null references dw.dim_date (date_key),

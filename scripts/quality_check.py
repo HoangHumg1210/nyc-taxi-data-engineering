@@ -3,21 +3,18 @@ import os
 import sys
 from datetime import datetime
 
-import psycopg2
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from connections import connect_postgres
 
-KEEP_MIN_PCT = 99.0           # Silver phải giữ lại >= 99% so dong Bronze (thực tế 99,99%)
-VOLUME_DIFF_MAX_PCT = 20.0    # số dòng lệch tối đa 20% so với trung bình các tháng khác
-REJECT_MAX_PCT = 0.5          # R01-R06: tối đa 0,5% (thực tế cao nhất 0,014%)
-FLAG_MAX_PCT = {"F02": 2.0, "F06":1.5, "F11": 6.0}   # F02 thuc te toi da 1,31%, F11 toi da 4,89%
-FLAG_DEFAULT_MAX_PCT = 1.0    # cac co con lai thuc te deu < 1%
+KEEP_MIN_PCT = 99.0  # thực tế 99,99%
+# giới hạn kiểm soát 3σ của biểu đồ Shewhart (Montgomery 2019)
+VOLUME_SIGMA = 3
+VOLUME_MIN_MONTHS = 3  # ít tháng quá thì độ lệch chuẩn không có nghĩa
+REJECT_MAX_PCT = 0.5  # thực tế cao nhất 0,014%
+FLAG_MAX_PCT = {"F02": 2.0, "F06": 1.5, "F11": 6.0}  # F02 thực tế tối đa 1,31%, F11 tối đa 4,89%
+FLAG_DEFAULT_MAX_PCT = 1.0
 
-conn = psycopg2.connect(
-    host=os.getenv("POSTGRES_HOST"),
-    port=os.getenv("POSTGRES_PORT"),
-    dbname=os.getenv("POSTGRES_DB"),
-    user=os.getenv("POSTGRES_USER"),
-    password=os.getenv("POSTGRES_PASSWORD"),
-)
+conn = connect_postgres()
 cur = conn.cursor()
 
 cur.execute("""
@@ -35,7 +32,7 @@ cur.execute("""
 """)
 conn.commit()
 
-results = []  # mỗi phần tử: (tên kiểm tra, giá trị thực tế, ngưỡng, đạt?)
+results = []
 
 
 def check(name, actual, threshold, passed):
@@ -57,31 +54,32 @@ def check_silver(period):
         return
     bronze, silver, matched, status = row
 
-    # 1. Silver đã chạy thành công va đối chiếu khớp
     check("Trạng thái Silver", status, "SUCCESS", status == "SUCCESS")
     check("Đối chiếu Bronze = Silver + cách ly + trùng", matched, "true", bool(matched))
     if not silver:
         check("Số dòng Silver", silver, "> 0", False)
         return
 
-    # 2. Tỷ lệ giữ lại: lọai bỏ quá nhiều -> dữ liệu nguồn lỗi
     keep = round(100 * silver / bronze, 3)
     check("Tỷ lệ giữ lại (%)", keep, f">= {KEEP_MIN_PCT}", keep >= KEEP_MIN_PCT)
 
-    # 3. Số dòng so với trung bình các tháng khác: bắt lỗi file thiếu dữ liệu
+    # số dòng lệch nhiều so với các tháng khác thì có thể file nguồn bị thiếu
     cur.execute("""
-        select avg(silver_rows) from (
+        select count(*), avg(silver_rows), stddev_samp(silver_rows) from (
             select distinct on (period) period, silver_rows from meta.silver_log
             where status = 'SUCCESS' and period <> %s
             order by period, finished_at desc
         ) t""", (period,))
-    avg = cur.fetchone()[0]
-    if avg:
-        diff = round(abs(silver - float(avg)) / float(avg) * 100, 2)
-        check("Lệch so với trung bình các tháng (%)", diff,
-              f"<= {VOLUME_DIFF_MAX_PCT}", diff <= VOLUME_DIFF_MAX_PCT)
+    n, avg, sd = cur.fetchone()
+    if n >= VOLUME_MIN_MONTHS and sd:
+        avg, sd = float(avg), float(sd)
+        diff_pct = round((silver - avg) / avg * 100, 2)
+        limit_pct = round(VOLUME_SIGMA * sd / avg * 100, 2)
+        check(f"Lệch so với trung bình {n} tháng khác (%)", diff_pct,
+              f"±{limit_pct} ({VOLUME_SIGMA}σ)", abs(diff_pct) <= limit_pct)
+    else:
+        print(f"  [BỎ QUA] Kiểm tra số dòng 3σ: mới có {n} tháng khác, cần >= {VOLUME_MIN_MONTHS}")
 
-    # 4. Tỷ lệ vi phạm từng quy tắc (lấy từ meta.dq_result do clean_silver ghi)
     cur.execute("select rule_id, 100 - pass_rate from meta.dq_result "
                 "where period = %s order by rule_id", (period,))
     rules = cur.fetchall()
@@ -101,7 +99,6 @@ def check_warehouse(period):
     year, month = map(int, period.split("-"))
     partition = f"dw.fact_trip_{year}_{month:02d}"
 
-    # Quét bảng fact 1 lần, đếm tất cả cùng lúc
     cur.execute(f"""
         select count(*),
                count(distinct pickup_date_key),
@@ -112,10 +109,10 @@ def check_warehouse(period):
 
     row = latest_silver_log(period)
     silver = row[1] if row else None
-    so_ngay = calendar.monthrange(year, month)[1]
+    days_in_month = calendar.monthrange(year, month)[1]
 
     check("Số dòng fact = số dòng Silver", rows, f"= {silver}", rows == silver)
-    check("Số ngày có dữ liệu", days, f"= {so_ngay}", days == so_ngay)
+    check("Số ngày có dữ liệu", days, f"= {days_in_month}", days == days_in_month)
     check("Số dòng tiền âm", neg_money, "= 0", neg_money == 0)
     check("Số dòng thời lượng <= 0", bad_time, "= 0", bad_time == 0)
 
@@ -147,4 +144,4 @@ if __name__ == "__main__":
     conn.close()
 
     if failed:
-        sys.exit(1)    # báo lỗi cho Airflow -> dừng pipeline
+        sys.exit(1)

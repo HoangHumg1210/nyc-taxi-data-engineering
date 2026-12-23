@@ -1,17 +1,14 @@
-"""Kiểm tra quy tắc làm sạch Silver (scripts/rules.py): mỗi quy tắc R/F có 1 dòng vi phạm và 1 dòng hợp lệ."""
 import pytest
 from conftest import ZONE_IDS
 from rules import FLAG_RULES, check_rules, standardize
 
 
 def run(make_raw, *changes, year=2025, month=3):
-    """Chạy chuẩn hoá + quy tắc, trả về list dict (mỗi dòng 1 dict)."""
     df = check_rules(standardize(make_raw(*changes)), year, month, ZONE_IDS)
     return [r.asDict() for r in df.collect()]
 
 
 def flags_on(row):
-    """Danh sách mã cờ F đang bật của 1 dòng."""
     return sorted(rid for rid, col in FLAG_RULES.items() if row[col])
 
 
